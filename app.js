@@ -1,0 +1,1770 @@
+'use strict';
+
+/* ============================================================
+   Kanban — vanilla JS. No frameworks, no build step.
+   Sidebar layout: boards left, columns right.
+   ============================================================ */
+
+const LS_KEY = 'flowboard:v1';
+const AUTH_KEY = 'flowboard:auth';
+
+let state = load() || seed();
+let search = '';
+let drag = null;
+let menuEl = null;
+
+const SERVER_MODE = location.protocol.startsWith('http');
+
+/* ---------- persistence ---------- */
+async function fetchState() {
+  try {
+    const data = await api('/api/state');
+    if (!data.boards) return null;
+    return data;
+  } catch (e) {
+    if (e.status === 401 && /^Token (missing|invalid)/.test(e.message)) { clearAuth(); showLanding(); }
+    return null;
+  }
+}
+
+async function refreshState() {
+  const remote = await fetchState();
+  if (remote) {
+    state = remote;
+    render();
+  }
+}
+
+let beaconWs = null;
+let beaconCfg = null; // { ws_url, app_name } from the server's .env
+async function initBeaconWebSocket() {
+  if (!SERVER_MODE) return;
+  try {
+    if (!beaconCfg) {
+      const res = await fetch('/api/beacon/config');
+      beaconCfg = await res.json();
+    }
+    if (!beaconCfg?.ws_url) return;
+    beaconWs = new WebSocket(beaconCfg.ws_url);
+    beaconWs.onopen = () => {
+      console.log(`[beacon] Connected to WebSocket relay (app: ${beaconCfg.app_name})`);
+      const b = board();
+      if (b) {
+        beaconWs.send(JSON.stringify({
+          app_name: beaconCfg.app_name,
+          data: {
+            room_id: `board_${b.id}`,
+            category: 'group_communication',
+            key: 'web_client',
+            role: 'user',
+            from_id: 'browser',
+            to_id: 0,
+            payload: { event: 'JOIN_ROOM' }
+          }
+        }));
+      }
+    };
+    beaconWs.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data);
+        const evt = msg?.data?.payload?.event;
+        if (evt === 'AGENT_LOG') { appendAgentLog(msg.data.payload); return; }
+        if (evt === 'COMMENT_ADDED') { refreshComments(msg.data.payload); return; }
+        if (evt && ['TASK_MOVED', 'TASK_CREATED', 'TASK_UPDATED', 'TASK_DELETED', 'AI_STATUS'].includes(evt)) {
+          refreshState();
+          if (evt === 'AI_STATUS') refreshAiPanel(msg.data.payload);
+        }
+      } catch {}
+    };
+    beaconWs.onclose = () => {
+      setTimeout(initBeaconWebSocket, 4000);
+    };
+  } catch (err) {
+    console.warn('[beacon] WebSocket connect error:', err);
+  }
+}
+
+async function init() {
+  renderThemeToggles();
+  if (SERVER_MODE) {
+    if (!getToken()) { showLanding(); return; }
+    const remote = await fetchState();
+    if (remote) {
+      state = remote;
+      if (remote.user) setAuth(getToken(), remote.user);
+    } else if (!getToken()) {
+      return;
+    } else {
+      state = seed(); save();
+    }
+    initBeaconWebSocket();
+  }
+  render();
+  handleGithubOauthReturn();
+}
+
+// After "Login with GitHub", the server redirects to /?github=<result>
+function handleGithubOauthReturn() {
+  const params = new URLSearchParams(location.search);
+  const result = params.get('github');
+  if (!result) return;
+  const login = params.get('login');
+  params.delete('github');
+  params.delete('login');
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
+  const messages = {
+    connected: login ? `Connected @${login}` : 'GitHub account connected',
+    refreshed: login ? `@${login} was already connected, token refreshed` : 'GitHub token refreshed',
+    access_denied: 'GitHub sign-in cancelled',
+    invalid_state: 'GitHub sign-in expired, try again',
+  };
+  showToast(messages[result] || 'GitHub sign-in failed: ' + result);
+  if (SERVER_MODE && getToken()) openAiSettings();
+}
+
+function seed() {
+  const now = new Date().toISOString();
+  return {
+    activeId: 'b1',
+    boards: [{
+      id: 'b1', name: 'My Board',
+      columns: [
+        { id: 'c1', name: 'To do', cards: [{ id: 't1', title: 'Welcome to Kanban', desc: 'Click a card to edit it, drag it between columns, or press N to add a task.', createdAt: now, updatedAt: now }] },
+        { id: 'c2', name: 'Doing', cards: [] },
+        { id: 'c3', name: 'Done', cards: [] },
+      ],
+    }],
+  };
+}
+
+function load() { try { const raw = localStorage.getItem(LS_KEY); return raw ? JSON.parse(raw) : null; } catch { return null; } }
+let saveDebounceTimer = null;
+function save() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {}
+  if (SERVER_MODE && getToken()) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = setTimeout(() => {
+      fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
+        body: JSON.stringify(state),
+      }).then(r => { if (r.status === 401) { clearAuth(); location.reload(); } }).catch(() => {});
+    }, 400);
+  }
+}
+
+/* ============================================================
+   Auth — token, API helper, auth UI
+   ============================================================ */
+function getToken() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null')?.token || null; } catch { return null; } }
+function getUser() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null')?.user || null; } catch { return null; } }
+function setAuth(token, user) { localStorage.setItem(AUTH_KEY, JSON.stringify({ token, user })); }
+function clearAuth() { localStorage.removeItem(AUTH_KEY); }
+
+async function api(path, opts = {}) {
+  const token = getToken();
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const res = await fetch(path, { ...opts, headers });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok) { const err = new Error(data.error || ('HTTP ' + res.status)); err.status = res.status; throw err; }
+  return data;
+}
+
+/* ---------- theme ---------- */
+const THEME_KEY = 'kanban:theme';
+function currentTheme() { return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'; }
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem(THEME_KEY, t);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  renderThemeToggles();
+}
+function renderThemeToggles() {
+  const dark = currentTheme() === 'dark';
+  document.querySelectorAll('.theme-toggle').forEach(b => {
+    b.innerHTML = ico(dark ? 'sun' : 'moon', 15);
+    b.title = dark ? 'Switch to light theme' : 'Switch to dark theme';
+    b.setAttribute('aria-label', b.title);
+  });
+}
+
+/* ---------- landing + auth UI ---------- */
+function setAppVisible(visible) {
+  const sidebar = document.getElementById('sidebar');
+  if (sidebar) sidebar.style.display = visible ? '' : 'none';
+  const main = document.getElementById('main');
+  if (main) main.style.display = visible ? '' : 'none';
+}
+
+function showLanding() {
+  const landing = document.getElementById('landing');
+  if (!landing) { showAuth(); return; }
+  setAppVisible(false);
+  document.getElementById('auth').hidden = true;
+  landing.hidden = false;
+  landing.querySelectorAll('[data-auth]').forEach(b => b.onclick = () => showAuth(b.dataset.auth));
+}
+
+function showAuth(mode = 'login') {
+  const el = document.getElementById('auth');
+  if (!el) return;
+  const landing = document.getElementById('landing');
+  if (landing) landing.hidden = true;
+  el.hidden = false;
+  setAppVisible(false);
+  renderAuth(mode);
+}
+
+function hideAuth() {
+  const el = document.getElementById('auth');
+  if (!el) return;
+  el.hidden = true;
+  const landing = document.getElementById('landing');
+  if (landing) landing.hidden = true;
+  setAppVisible(true);
+}
+
+function renderAuth(mode, ctx = {}) {
+  const el = document.getElementById('auth');
+  if (!el) return;
+  if (mode === 'register-sent') {
+    el.innerHTML = `
+      <div class="auth-card">
+        <h2>Check your email</h2>
+        <p class="auth-sub">We sent a 6-digit code to <b>${esc(ctx.email)}</b>.<br>It expires in ${ctx.minutes || 15} minutes.</p>
+        <input id="otp-input" class="auth-input" inputmode="numeric" maxlength="6" placeholder="Code" autocomplete="one-time-code" />
+        <button id="otp-verify" class="primary auth-btn">Verify</button>
+        <button id="otp-resend" class="ghost auth-btn">Resend code</button>
+        <p class="auth-err" id="auth-err"></p>
+        <a href="#" class="auth-link" data-mode="login">← Back to sign in</a>
+      </div>`;
+    el.querySelector('#otp-verify').onclick = () => doVerify(ctx.email);
+    el.querySelector('#otp-resend').onclick = () => doResend(ctx.email);
+    el.querySelector('#otp-input').focus();
+  } else if (mode === 'register') {
+    el.innerHTML = `
+      <div class="auth-card">
+        <h2>Create an account</h2>
+        <p class="auth-sub">Sign up with your email. We'll send a code to verify it.</p>
+        <input id="reg-name" class="auth-input" placeholder="Name (2–60 characters)" autocomplete="name" />
+        <input id="reg-email" class="auth-input" type="email" placeholder="Email" autocomplete="email" />
+        <input id="reg-pass" class="auth-input" type="password" placeholder="Password (at least 8 characters)" autocomplete="new-password" />
+        <input id="reg-image" class="auth-input" placeholder="Avatar URL (optional)" />
+        <button id="reg-submit" class="primary auth-btn">Sign up</button>
+        <p class="auth-err" id="auth-err"></p>
+        <a href="#" class="auth-link" data-mode="login">Already have an account? Sign in</a>
+      </div>`;
+    el.querySelector('#reg-submit').onclick = doRegister;
+    el.querySelectorAll('.auth-input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') doRegister(); }));
+  } else {
+    el.innerHTML = `
+      <div class="auth-card">
+        <h2>Sign in</h2>
+        <p class="auth-sub">Use your name or email.</p>
+        <input id="login-ident" class="auth-input" placeholder="Name or email" autocomplete="username" />
+        <input id="login-pass" class="auth-input" type="password" placeholder="Password" autocomplete="current-password" />
+        <button id="login-submit" class="primary auth-btn">Sign in</button>
+        <p class="auth-err" id="auth-err"></p>
+        <a href="#" class="auth-link" data-mode="register">No account yet? Sign up</a>
+        <a href="#" class="auth-link" data-mode="forgot">Forgot password?</a>
+      </div>`;
+    el.querySelector('#login-submit').onclick = doLogin;
+    el.querySelectorAll('.auth-input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); }));
+    el.querySelector('#login-ident').focus();
+  }
+  el.querySelectorAll('.auth-link').forEach(a => a.onclick = e => {
+    e.preventDefault();
+    renderAuth(a.dataset.mode);
+  });
+  if (document.getElementById('landing')) {
+    el.insertAdjacentHTML('afterbegin', `
+      <div class="auth-top">
+        <a href="#" class="auth-back">← Back to home</a>
+        <button class="icon-btn theme-toggle" data-action="toggle-theme"></button>
+      </div>`);
+    el.querySelector('.auth-back').onclick = e => { e.preventDefault(); showLanding(); };
+    renderThemeToggles();
+  }
+}
+
+function authError(msg) { const el = document.getElementById('auth-err'); if (el) el.textContent = msg; }
+function authBusy(btn, busy, labelBusy) {
+  if (!btn) return;
+  if (busy) { btn.dataset.label = btn.textContent; btn.textContent = labelBusy || '...'; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+}
+
+async function doLogin() {
+  const ident = document.getElementById('login-ident').value.trim();
+  const pass = document.getElementById('login-pass').value;
+  if (!ident || !pass) return authError('Enter your name or email and password');
+  authBusy(document.getElementById('login-submit'), true, 'Signing in…');
+  try {
+    const data = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ login: ident, password: pass }) });
+    setAuth(data.token, data.user);
+    hideAuth();
+    const remote = await fetchState();
+    state = remote || seed();
+    render();
+  } catch (e) { authError(e.message); }
+  authBusy(document.getElementById('login-submit'), false);
+}
+
+async function doRegister() {
+  const name = document.getElementById('reg-name').value.trim();
+  const email = document.getElementById('reg-email').value.trim();
+  const password = document.getElementById('reg-pass').value;
+  const image = document.getElementById('reg-image').value.trim();
+  if (!name || !email || !password) return authError('Fill in name, email and password');
+  if (password.length < 8) return authError('Password must be at least 8 characters');
+  authBusy(document.getElementById('reg-submit'), true, 'Sending code…');
+  try {
+    const data = await api('/api/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password, image: image || undefined }) });
+    renderAuth('register-sent', { email, minutes: data.expires_in_minutes });
+  } catch (e) { authError(e.message); }
+  authBusy(document.getElementById('reg-submit'), false);
+}
+
+async function doVerify(email) {
+  const otp = document.getElementById('otp-input').value.trim();
+  if (!/^\d{6}$/.test(otp)) return authError('The code is 6 digits');
+  authBusy(document.getElementById('otp-verify'), true, 'Verifying…');
+  try {
+    const data = await api('/api/auth/verify', { method: 'POST', body: JSON.stringify({ email, otp }) });
+    setAuth(data.token, data.user);
+    hideAuth();
+    const remote = await fetchState();
+    state = remote || seed();
+    render();
+  } catch (e) { authError(e.message); }
+  authBusy(document.getElementById('otp-verify'), false);
+}
+
+async function doResend(email) {
+  authBusy(document.getElementById('otp-resend'), true, 'Sending…');
+  try {
+    await api('/api/auth/resend-otp', { method: 'POST', body: JSON.stringify({ email }) });
+    authError('New code sent. Check your inbox and spam folder.');
+  } catch (e) { authError(e.message); }
+  authBusy(document.getElementById('otp-resend'), false);
+}
+
+/* ---------- state mutation helpers ---------- */
+function board() { return state.boards.find(b => String(b.id) === String(state.activeId)) || state.boards[0]; }
+function uid() { return Math.random().toString(36).slice(2, 10); }
+function touch(card) { card.updatedAt = new Date().toISOString(); }
+
+async function addCard(colId, title) {
+  if (SERVER_MODE && getToken()) {
+    try {
+      await api('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({ column_id: colId, title }),
+      });
+      await refreshState();
+    } catch (e) {
+      alert(e.message);
+    }
+    return;
+  }
+  const col = board().columns.find(c => String(c.id) === String(colId));
+  if (!col) return;
+  const now = new Date().toISOString();
+  col.cards.push({ id: uid(), title, desc: '', createdAt: now, updatedAt: now });
+  save(); renderColumns(board());
+}
+
+function moveCard(cardId, toColId, index) {
+  let card;
+  for (const b of state.boards) for (const c of b.columns) {
+    const i = c.cards.findIndex(x => String(x.id) === String(cardId));
+    if (i >= 0) { card = c.cards.splice(i, 1)[0]; break; }
+  }
+  if (!card) return;
+  const toCol = board().columns.find(c => String(c.id) === String(toColId));
+  toCol.cards.splice(Math.min(index, toCol.cards.length), 0, card);
+  touch(card);
+  render();
+
+  if (SERVER_MODE && getToken()) {
+    api('/api/tasks/move', {
+      method: 'POST',
+      body: JSON.stringify({ task_id: cardId, column_id: toColId, position: index }),
+    }).then(res => {
+      if (res && res.ai_run) { showToast('AI started on ' + (card.task_key || 'task')); refreshState(); }
+    }).catch(err => {
+      console.warn('Move sync failed:', err);
+      refreshState();
+    });
+  } else {
+    save();
+  }
+}
+
+function moveColumn(colId, index) {
+  const b = board();
+  const from = b.columns.findIndex(c => String(c.id) === String(colId));
+  if (from < 0) return;
+  const [col] = b.columns.splice(from, 1);
+  b.columns.splice(Math.max(0, Math.min(index, b.columns.length)), 0, col);
+  save(); render();
+}
+
+function addColumn() {
+  const b = board();
+  b.columns.push({ id: uid(), name: 'New column', cards: [] });
+  save(); render();
+}
+
+function renameColumn(colId, name) {
+  const col = board().columns.find(c => String(c.id) === String(colId));
+  if (!col) return;
+  col.name = name;
+  save(); render();
+}
+
+function deleteColumn(colId) {
+  const b = board();
+  b.columns = b.columns.filter(c => String(c.id) !== String(colId));
+  save(); render();
+}
+
+function addBoard(name) {
+  const b = { id: uid(), name: name || 'New board', columns: [
+    { id: uid(), name: 'To do', cards: [] },
+    { id: uid(), name: 'Doing', cards: [] },
+    { id: uid(), name: 'Done', cards: [] },
+  ]};
+  state.boards.push(b);
+  state.activeId = b.id;
+  save(); render();
+}
+
+function deleteBoard() {
+  state.boards = state.boards.filter(b => String(b.id) !== String(state.activeId));
+  if (!state.boards.length) { state = seed(); }
+  state.activeId = state.boards[0].id;
+  search = ''; $('#search').value = '';
+  save(); render();
+}
+
+/* ---------- rendering ---------- */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function render() {
+  renderSidebar();
+  renderBoardTitle();
+  renderColumns(board());
+  renderProfile();
+  renderApiKey();
+}
+
+function renderSidebar() {
+  const list = document.getElementById('board-list');
+  if (!list) return;
+  list.innerHTML = state.boards.map(b => `
+    <div class="board-item ${String(b.id) === String(state.activeId) ? 'active' : ''}" data-board="${esc(b.id)}">
+      <span class="board-dot"></span>
+      <span class="board-name">${esc(b.name)}</span>
+    </div>`).join('');
+
+  const empty = document.getElementById('empty');
+  const main = document.getElementById('main');
+  const hasBoards = state.boards.length > 0;
+  empty.hidden = hasBoards;
+  main.hidden = !hasBoards;
+  main.style.display = hasBoards ? '' : 'none';
+}
+
+function renderBoardTitle() {
+  const b = board();
+  const el = document.getElementById('board-head');
+  if (!el || !b) return;
+  const total = b.columns.reduce((n, c) => n + c.cards.length, 0);
+  el.innerHTML = `<h1>${esc(b.name)}</h1><span class="sub">${total} ${total === 1 ? 'task' : 'tasks'} · ${b.columns.length} ${b.columns.length === 1 ? 'column' : 'columns'}</span>`;
+}
+
+function renderColumns(b) {
+  if (!b) return;
+  const q = (search || '').toLowerCase();
+  const wrap = document.getElementById('columns');
+  wrap.innerHTML = b.columns.map(col => {
+    const cards = col.cards.filter(c => !q || ((c.title || '') + ' ' + (c.desc || '')).toLowerCase().includes(q));
+    return `
+    <section class="column" data-col="${esc(col.id)}">
+      <header class="column-head">
+        <h3 data-action="rename-col">${esc(col.name)}</h3>
+        ${col.ai_trigger ? `<span class="col-ai-flag" title="Moving a card here starts the AI">${ico('bolt', 11)} AI</span>` : ''}
+        <button class="icon-btn" data-action="col-menu" data-col="${esc(col.id)}" title="Column menu">⋯</button>
+      </header>
+      <div class="card-list" data-col="${esc(col.id)}">
+        ${cards.length ? cards.map(cardHTML).join('') : (q ? '<p class="no-results">No matches</p>' : '')}
+      </div>
+      <button class="ghost add-card" data-action="quick-add" data-col="${esc(col.id)}">+ Add task</button>
+    </section>`;
+  }).join('') + `
+    <button class="ghost add-column" data-action="add-column">+ Add column</button>`;
+}
+
+/* Small stroke icons (see .claude/skills/ui-craft) */
+const ICONS = {
+  check: '<path d="M4 12.5 9 17l11-11"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7"/>',
+  cal: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-5 4-11 7"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  pr: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M18 17V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2"/>',
+  bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-5-5-9 8.5"/>',
+  gh: '<path d="M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
+};
+function ico(name, size = 14) {
+  return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+const AI_LABEL = { QUEUED: 'Queued', RUNNING: 'AI working', FAILED: 'AI failed', NO_CHANGES: 'No changes', DONE: 'PR opened', SUCCEEDED: 'PR opened', PR_CREATED: 'PR opened', WAITING_USER: 'Waiting for answer', WAITING_QUOTA: 'Waiting for quota', ANSWERED: 'Answered', SUPERSEDED: 'Superseded', IDLE: 'Not started', PLANNED: 'Planned', BLOCKED: 'Waiting on other cards', MERGED: 'Merged', DEPLOYED: 'Deployed', DEPLOY_FAILED: 'Deploy failed' };
+const aiLabel = st => AI_LABEL[st] || st;
+
+function commentsHtml(comments) {
+  return comments.map(cm => `
+    <div class="comment-item ${cm.author_type === 'AI' ? 'comment-ai' : ''}">
+      <div class="comment-header">
+        <span class="comment-author">${esc(cm.author_type === 'AI' ? 'AI Agent' : (cm.user_name || cm.author_type || 'User'))}</span>
+        <span>${new Date(cm.created_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
+      </div>
+      <div class="comment-body">${esc(cm.content)}</div>
+    </div>`).join('');
+}
+
+// Live comments (AI questions, answers from other people) without reopening the card
+async function refreshComments(payload) {
+  const list = document.getElementById('cm-comments');
+  if (!payload || !list || String(list.dataset.taskId) !== String(payload.task_id)) return;
+  try {
+    const { comments } = await api(`/api/tasks/${payload.task_id}/comments`);
+    const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 20;
+    list.innerHTML = commentsHtml(comments || []);
+    if (atBottom) list.scrollTop = list.scrollHeight;
+  } catch {}
+}
+
+function cardHTML(c) {
+  const subtasks = c.subtasks || [];
+  const completedSubtasks = subtasks.filter(s => s.is_completed).length;
+  const attachments = c.attachments || [];
+  const imageAtt = attachments.find(a => (a.mime_type && a.mime_type.startsWith('image/')) || (a.storage_type === 'EXTERNAL_URL' && /\.(png|jpe?g|webp|gif)/i.test(a.url_or_key)));
+  let thumbSrc = '';
+  if (imageAtt) {
+    thumbSrc = imageAtt.storage_type === 'EXTERNAL_URL' ? imageAtt.url_or_key : `/api/attachments/${imageAtt.id}/file`;
+  }
+  const priority = c.priority || 'MEDIUM';
+  const aiStatus = (c.ai_status && c.ai_status !== 'IDLE') ? c.ai_status : null;
+
+  return `
+  <article class="card" data-card="${esc(c.id)}" draggable="true">
+    <div class="card-top-bar">
+      ${c.task_key ? `<span class="task-key">${esc(c.task_key)}</span>` : ''}
+      <span class="priority-badge priority-${esc(priority)}">${esc(priority)}</span>
+      ${aiStatus ? `<span class="ai-status-badge ai-${esc(aiStatus)}">${esc(aiLabel(aiStatus))}</span>` : ''}
+    </div>
+    <p class="card-title">${esc(c.title)}</p>
+    ${(c.desc || c.description) ? `<p class="card-desc">${esc(c.desc || c.description)}</p>` : ''}
+    ${thumbSrc ? `<img class="card-thumb-preview" src="${esc(thumbSrc)}" alt="" loading="lazy">` : ''}
+    ${c.labels && c.labels.length ? `
+      <div class="card-labels">
+        ${c.labels.map(l => `<span class="label-pill" style="--label:${esc(l.color || '#6d7888')}">${esc(l.name)}</span>`).join('')}
+      </div>` : ''}
+    <div class="card-bottom-bar">
+      <div class="card-metrics">
+        ${subtasks.length ? `<span class="metric-item" title="Subtasks">${ico('check')} ${completedSubtasks}/${subtasks.length}</span>` : ''}
+        ${attachments.length ? `<span class="metric-item" title="Attachments">${ico('clip')} ${attachments.length}</span>` : ''}
+        ${c.due ? `<span class="metric-item" title="Due date">${ico('cal')} ${esc(c.due)}</span>` : ''}
+        ${c.github_branch ? `<span class="metric-item" title="Branch">${ico('branch')} <span class="metric-trunc">${esc(c.github_branch)}</span></span>` : ''}
+      </div>
+      ${c.assignee_name ? `<span class="metric-item" title="${esc(c.assignee_name)}">${ico('user')} ${esc(c.assignee_name)}</span>` : ''}
+    </div>
+  </article>`;
+}
+
+/* ---------- profile & API key (sidebar footer) ---------- */
+function renderProfile() {
+  const u = getUser();
+  const nameEl = document.getElementById('profile-name');
+  const avatarEl = document.getElementById('profile-avatar');
+  if (!u) {
+    if (nameEl) nameEl.textContent = '—';
+    if (avatarEl) avatarEl.textContent = '';
+    return;
+  }
+  if (nameEl) nameEl.textContent = u.name;
+  if (avatarEl) {
+    const initials = String(u.name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+    avatarEl.innerHTML = u.image ? `<img src="${esc(u.image)}" alt="">` : esc(initials);
+  }
+}
+
+function renderApiKey() {
+  const u = getUser();
+  const el = document.getElementById('api-key-value');
+  if (!el) return;
+  if (!u) { el.textContent = '—'; return; }
+  el.textContent = u.api_key || '—';
+}
+
+async function generateApiKey() {
+  try {
+    const data = await api('/api/auth/api-key', { method: 'POST', body: JSON.stringify({}) });
+    const u = getUser();
+    if (u) { u.api_key = data.api_key; setAuth(getToken(), u); }
+    renderApiKey();
+  } catch (e) { showToast(e.message); }
+}
+
+async function revokeApiKey() {
+  try {
+    await api('/api/auth/api-key', { method: 'POST', body: JSON.stringify({ action: 'revoke' }) });
+    const u = getUser();
+    if (u) { u.api_key = null; setAuth(getToken(), u); }
+    renderApiKey();
+  } catch (e) { showToast(e.message); }
+}
+
+async function copyApiKey() {
+  const u = getUser();
+  if (!u || !u.api_key) return;
+  try {
+    await navigator.clipboard.writeText(u.api_key);
+    showToast('API key copied');
+  } catch { showToast('Could not copy'); }
+}
+
+function showToast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2600);
+}
+
+/* ---------- overlays / modal / prompt ---------- */
+function openOverlay(contentHTML, extraClass = '') {
+  overlay.innerHTML = `<div class="overlay-panel ${extraClass}">${contentHTML}</div>`;
+  overlay.hidden = false;
+  return overlay.firstElementChild;
+}
+function closeOverlay() { overlay.hidden = true; overlay.innerHTML = ''; }
+
+function showConfirm(title, msg, onYes) {
+  const p = openOverlay(`
+    <h3>${esc(title)}</h3>
+    <p class="overlay-msg">${esc(msg)}</p>
+    <div class="overlay-actions">
+      <button class="ghost" data-x="no">Cancel</button>
+      <button class="danger" data-x="yes">Delete</button>
+    </div>`);
+  p.querySelector('[data-x="no"]').onclick = closeOverlay;
+  p.querySelector('[data-x="yes"]').onclick = () => { closeOverlay(); onYes(); };
+}
+
+function showPrompt(title, placeholder, value, onOk) {
+  const p = openOverlay(`
+    <h3>${esc(title)}</h3>
+    <input class="auth-input" id="prompt-input" placeholder="${esc(placeholder)}" value="${esc(value || '')}">
+    <div class="overlay-actions">
+      <button class="ghost" data-x="no">Cancel</button>
+      <button data-x="ok">Create</button>
+    </div>`);
+  const input = p.querySelector('#prompt-input');
+  input.focus(); input.select();
+  input.onkeydown = e => { if (e.key === 'Enter') p.querySelector('[data-x="ok"]').click(); if (e.key === 'Escape') closeOverlay(); };
+  p.querySelector('[data-x="no"]').onclick = closeOverlay;
+  p.querySelector('[data-x="ok"]').onclick = () => {
+    const v = input.value.trim();
+    closeOverlay();
+    if (v) onOk(v);
+  };
+}
+
+async function openCardModal(cardId) {
+  let card;
+  for (const b of state.boards) for (const c of b.columns) {
+    const f = c.cards.find(x => String(x.id) === String(cardId));
+    if (f) { card = f; break; }
+  }
+  if (!card) return;
+
+  // Refresh fresh task details from backend if server mode
+  if (SERVER_MODE && getToken()) {
+    try {
+      const res = await api(`/api/tasks/${cardId}`);
+      if (res && res.task) {
+        Object.assign(card, res.task);
+      }
+    } catch {}
+  }
+
+  const subtasks = card.subtasks || [];
+  const allAttachments = card.attachments || [];
+  const fileAttachments = allAttachments.filter(a => a.storage_type !== 'EXTERNAL_URL');
+  const linkAttachments = allAttachments.filter(a => a.storage_type === 'EXTERNAL_URL');
+  const comments = card.comments || [];
+  const priority = card.priority || 'MEDIUM';
+
+  const modalHtml = `
+    <div class="jira-modal-header">
+      <span class="key-breadcrumb">${esc(card.task_key || ('TASK-' + card.id))}</span>
+      <button class="icon-btn" data-x="close" title="Close">✕</button>
+    </div>
+    <div class="jira-modal-body">
+      <div class="jira-modal-main">
+        <div>
+          <label class="jira-section-title">Title</label>
+          <input class="auth-input title-input" id="cm-title" value="${esc(card.title)}" placeholder="Task title">
+        </div>
+
+        <!-- 1. Media & Attachments Section (Upload Teratas & Carousel) -->
+        <div class="media-section-card">
+          <div class="media-section-header">
+            <label class="jira-section-title flush">Attachments</label>
+            ${allAttachments.length ? `<span class="ai-sub">${fileAttachments.length} file · ${linkAttachments.length} link</span>` : ''}
+          </div>
+
+          <!-- Input Upload Media Teratas -->
+          <div class="media-dropzone" id="media-dropzone">
+            <div class="media-dropzone-icon">${ico('image', 18)}</div>
+            <div class="media-dropzone-text">Drop images here or <span class="text-link">choose a file</span></div>
+            <div class="media-dropzone-hint">PNG, JPG, GIF, WebP, SVG</div>
+            <input type="file" id="file-upload-input" accept="image/*" multiple style="display:none;">
+          </div>
+
+          <!-- Status Uploading Bar -->
+          <div class="media-uploading-bar" id="media-uploading-bar">
+            <div class="media-spinner"></div>
+            <span id="media-uploading-text">Uploading media to Beacon Storage…</span>
+          </div>
+
+          <!-- Add media by link -->
+          <div class="media-link-bar">
+            <input class="auth-input" id="new-att-url" placeholder="Or paste an image URL (https://…)">
+            <button class="ghost small nowrap" id="new-att-url-btn">Add link</button>
+          </div>
+
+          <!-- Media carousel (uploaded files) -->
+          ${fileAttachments.length > 0 ? `
+            <div class="media-carousel" id="media-carousel">
+              <div class="carousel-stage">
+                ${fileAttachments.length > 1 ? '<button class="carousel-nav prev" id="carousel-prev" title="Previous (←)">‹</button>' : ''}
+                <div class="carousel-slide-view">
+                  <img class="carousel-main-img" id="carousel-main-img" src="/api/attachments/${fileAttachments[0].id}/file" alt="${esc(fileAttachments[0].name)}" title="Click to view full image">
+                  <div class="carousel-overlay-actions">
+                    <div class="carousel-meta-badge">
+                      <strong id="carousel-counter">1 / ${fileAttachments.length}</strong>
+                      <span id="carousel-filename" class="carousel-filename">${esc(fileAttachments[0].name)}</span>
+                    </div>
+                    <div class="carousel-btn-group">
+                      <button class="carousel-action-btn" id="carousel-zoom-btn" title="Open in a new tab">Open</button>
+                      <button class="carousel-action-btn danger" id="carousel-del-btn" data-att-id="${fileAttachments[0].id}" title="Delete image">Delete</button>
+                    </div>
+                  </div>
+                </div>
+                ${fileAttachments.length > 1 ? '<button class="carousel-nav next" id="carousel-next" title="Next (→)">›</button>' : ''}
+              </div>
+              ${fileAttachments.length > 1 ? `
+                <div class="carousel-thumbs" id="carousel-thumbs">
+                  ${fileAttachments.map((a, idx) => `
+                    <img class="carousel-thumb ${idx === 0 ? 'active' : ''}" data-slide-idx="${idx}" src="/api/attachments/${a.id}/file" title="${esc(a.name)}">
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          <!-- Linked media (below the carousel) -->
+          ${linkAttachments.length > 0 ? `
+            <div class="media-links-section">
+              <div class="media-links-title">
+                <span>Link (${linkAttachments.length})</span>
+              </div>
+              <div class="media-links-list">
+                ${linkAttachments.map(la => {
+                  const isImg = /\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(la.url_or_key);
+                  return `
+                    <div class="media-link-item">
+                      ${isImg ? `<img class="media-link-preview" src="${esc(la.url_or_key)}" title="${esc(la.name)}" onclick="window.open('${esc(la.url_or_key)}', '_blank')">`
+                              : `<div class="media-link-icon-placeholder">${ico('link')}</div>`}
+                      <div class="media-link-info">
+                        <div class="media-link-name">${esc(la.name || 'Media Link')}</div>
+                        <a class="media-link-url" href="${esc(la.url_or_key)}" target="_blank" rel="noopener noreferrer">${esc(la.url_or_key)}</a>
+                      </div>
+                      <button class="icon-btn danger-text" data-att-del="${la.id}" title="Delete Link">✕</button>
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <div>
+          <label class="jira-section-title">Description</label>
+          <textarea class="auth-input" id="cm-desc" rows="3" placeholder="Add a description…">${esc(card.desc || card.description || '')}</textarea>
+        </div>
+
+        <div>
+          <label class="jira-section-title">Acceptance criteria</label>
+          <textarea class="auth-input" id="cm-ac" rows="3" placeholder="When is this task done? The AI reads this too.">${esc(card.acceptance_criteria || '')}</textarea>
+        </div>
+
+        <div>
+          <label class="jira-section-title">Subtasks (${subtasks.filter(s => s.is_completed).length}/${subtasks.length})</label>
+          <div class="subtask-list" id="cm-subtask-list">
+            ${subtasks.map(s => `
+              <div class="subtask-item ${s.is_completed ? 'done' : ''}">
+                <input type="checkbox" data-st-id="${s.id}" ${s.is_completed ? 'checked' : ''}>
+                <span class="grow">${esc(s.title)}</span>
+                <button class="icon-btn danger-text" data-st-del="${s.id}" title="Delete">✕</button>
+              </div>
+            `).join('')}
+          </div>
+          <div class="inline-form">
+            <input class="auth-input grow" id="new-st-input" placeholder="New subtask…">
+            <button class="ghost small" id="new-st-btn">Add</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="jira-section-title">Comments${comments.length ? ` (${comments.length})` : ''}</label>
+          <div class="comment-box">
+            <div class="comment-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments)}</div>
+            <div class="inline-form">
+              <input class="auth-input grow" id="new-comment-input" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… (start with @ai to instruct the AI)'}">
+              <button class="ghost small" id="new-comment-btn">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="jira-modal-sidebar">
+        <div>
+          <label class="jira-section-title">Priority</label>
+          <select class="auth-input" id="cm-priority">
+            <option value="LOW" ${priority === 'LOW' ? 'selected' : ''}>Low</option>
+            <option value="MEDIUM" ${priority === 'MEDIUM' ? 'selected' : ''}>Medium</option>
+            <option value="HIGH" ${priority === 'HIGH' ? 'selected' : ''}>High</option>
+            <option value="URGENT" ${priority === 'URGENT' ? 'selected' : ''}>Urgent</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="jira-section-title">Due date</label>
+          <input class="auth-input" id="cm-due" type="date" value="${esc(card.due || '')}">
+        </div>
+
+        <div>
+          <label class="jira-section-title">AI Agent</label>
+          <div class="side-box">
+            <div class="side-row">
+              <span class="field-label">Status</span>
+              <span class="ai-status-badge ai-${esc(card.ai_status || 'IDLE')}" id="cm-ai-status">${esc(aiLabel(card.ai_status || 'IDLE'))}</span>
+            </div>
+            <label class="field-label">Repository</label>
+            <select class="auth-input" id="cm-repo">
+              <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
+            </select>
+            <label class="field-label">Base branch</label>
+            <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
+              <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
+            </select>
+            <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
+            <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
+            <div class="field-hint">Build: the AI changes the code and opens a PR. Plan: the AI splits this card into ordered cards (and creates a repository if none is picked). Add instructions in a comment starting with <code>@ai</code>.</div>
+          </div>
+          <div class="ai-run-panel" id="cm-ai-runs"></div>
+        </div>
+
+        ${planLinksHtml(card)}
+
+        ${card.github_branch || card.github_pr_url || card.deploy_url ? `
+        <div>
+          <label class="jira-section-title">GitHub</label>
+          <div class="side-box">
+            ${card.deploy_url ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.deploy_url)}" target="_blank" rel="noopener">${esc(card.deploy_url)}</a></div>` : ''}
+            ${card.github_branch ? `<div class="side-row start">${ico('branch')} <code>${esc(card.github_branch)}</code></div>` : ''}
+            ${card.github_pr_url ? `<div class="side-row start">${ico('pr')} <a class="text-link" href="${esc(card.github_pr_url)}" target="_blank" rel="noopener">Pull Request #${esc(card.github_pr_number || '')}</a></div>` : ''}
+          </div>
+        </div>` : ''}
+
+        <div class="side-actions">
+          <button data-x="ok" class="primary">Save</button>
+          <button class="ghost danger-text small" data-x="del">Delete task</button>
+        </div>
+      </div>
+    </div>`;
+
+  const p = openOverlay(modalHtml, 'jira-modal');
+  const title = p.querySelector('#cm-title');
+  const desc = p.querySelector('#cm-desc');
+  const ac = p.querySelector('#cm-ac');
+  const prioritySel = p.querySelector('#cm-priority');
+  const due = p.querySelector('#cm-due');
+
+  p.querySelector('[data-x="close"]').onclick = closeOverlay;
+
+  // Subtask checkbox toggle
+  p.querySelectorAll('[data-st-id]').forEach(cb => {
+    cb.onchange = async () => {
+      const stId = cb.dataset.stId;
+      if (SERVER_MODE && getToken()) {
+        try {
+          await api(`/api/subtasks/${stId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ is_completed: cb.checked }),
+          });
+          openCardModal(cardId);
+        } catch (e) { alert(e.message); }
+      }
+    };
+  });
+
+  // Subtask delete
+  p.querySelectorAll('[data-st-del]').forEach(btn => {
+    btn.onclick = async () => {
+      const stId = btn.dataset.stDel;
+      if (SERVER_MODE && getToken()) {
+        try {
+          await api(`/api/subtasks/${stId}`, { method: 'DELETE' });
+          openCardModal(cardId);
+        } catch (e) { alert(e.message); }
+      }
+    };
+  });
+
+  // Add subtask
+  const newStInput = p.querySelector('#new-st-input');
+  const newStBtn = p.querySelector('#new-st-btn');
+  newStBtn.onclick = async () => {
+    const val = newStInput.value.trim();
+    if (!val) return;
+    if (SERVER_MODE && getToken()) {
+      try {
+        await api(`/api/tasks/${cardId}/subtasks`, {
+          method: 'POST',
+          body: JSON.stringify({ title: val }),
+        });
+        openCardModal(cardId);
+      } catch (e) { alert(e.message); }
+    }
+  };
+
+  // --- Media & Attachment Handlers ---
+  const mediaDropzone = p.querySelector('#media-dropzone');
+  const fileUploadInput = p.querySelector('#file-upload-input');
+  const uploadBar = p.querySelector('#media-uploading-bar');
+  const uploadText = p.querySelector('#media-uploading-text');
+
+  async function uploadFiles(files) {
+    if (!files || !files.length) return;
+    if (uploadBar) uploadBar.style.display = 'flex';
+    try {
+      const token = getToken();
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (uploadText) uploadText.textContent = `Uploading ${i + 1} of ${files.length}: ${file.name}…`;
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await fetch(`/api/tasks/${cardId}/attachments`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+          body: formData,
+        });
+        if (!res.ok) throw new Error(`Upload failed for ${file.name}`);
+      }
+      openCardModal(cardId);
+    } catch (e) {
+      alert('Upload error: ' + e.message);
+      if (uploadBar) uploadBar.style.display = 'none';
+    }
+  }
+
+  if (mediaDropzone && fileUploadInput) {
+    mediaDropzone.onclick = () => fileUploadInput.click();
+    fileUploadInput.onchange = () => {
+      uploadFiles(Array.from(fileUploadInput.files));
+    };
+
+    ['dragenter', 'dragover'].forEach(evt => {
+      mediaDropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        e.stopPropagation();
+        mediaDropzone.classList.add('dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+      mediaDropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        e.stopPropagation();
+        mediaDropzone.classList.remove('dragover');
+      });
+    });
+    mediaDropzone.addEventListener('drop', e => {
+      const dtFiles = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
+      if (dtFiles.length) uploadFiles(dtFiles);
+    });
+  }
+
+  // Add Attachment URL
+  const newAttUrl = p.querySelector('#new-att-url');
+  const newAttBtn = p.querySelector('#new-att-url-btn');
+  if (newAttBtn && newAttUrl) {
+    const submitUrl = async () => {
+      const url = newAttUrl.value.trim();
+      if (!url) return;
+      if (SERVER_MODE && getToken()) {
+        try {
+          const defaultName = url.split('/').pop().split('?')[0] || 'Media Link';
+          await api(`/api/tasks/${cardId}/attachments`, {
+            method: 'POST',
+            body: JSON.stringify({ name: defaultName, url }),
+          });
+          openCardModal(cardId);
+        } catch (e) { alert(e.message); }
+      }
+    };
+    newAttBtn.onclick = submitUrl;
+    newAttUrl.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submitUrl(); } };
+  }
+
+  // Media Carousel Logic (Files uploaded directly)
+  if (fileAttachments.length > 0) {
+    let activeSlide = 0;
+    const mainImg = p.querySelector('#carousel-main-img');
+    const counter = p.querySelector('#carousel-counter');
+    const filenameEl = p.querySelector('#carousel-filename');
+    const delBtn = p.querySelector('#carousel-del-btn');
+    const zoomBtn = p.querySelector('#carousel-zoom-btn');
+    const prevBtn = p.querySelector('#carousel-prev');
+    const nextBtn = p.querySelector('#carousel-next');
+    const thumbs = p.querySelectorAll('.carousel-thumb');
+
+    function renderSlide(idx) {
+      if (idx < 0) idx = fileAttachments.length - 1;
+      if (idx >= fileAttachments.length) idx = 0;
+      activeSlide = idx;
+      const att = fileAttachments[activeSlide];
+      const src = `/api/attachments/${att.id}/file`;
+      if (mainImg) {
+        mainImg.style.opacity = '0.3';
+        mainImg.src = src;
+        mainImg.onload = () => { mainImg.style.opacity = '1'; };
+        mainImg.alt = att.name;
+        mainImg.onclick = () => window.open(src, '_blank');
+      }
+      if (counter) counter.textContent = `${activeSlide + 1} / ${fileAttachments.length}`;
+      if (filenameEl) filenameEl.textContent = att.name;
+      if (delBtn) delBtn.dataset.attId = att.id;
+      if (zoomBtn) zoomBtn.onclick = () => window.open(src, '_blank');
+      thumbs.forEach((th, i) => {
+        if (i === activeSlide) th.classList.add('active');
+        else th.classList.remove('active');
+      });
+    }
+
+    if (prevBtn) prevBtn.onclick = e => { e.stopPropagation(); renderSlide(activeSlide - 1); };
+    if (nextBtn) nextBtn.onclick = e => { e.stopPropagation(); renderSlide(activeSlide + 1); };
+    if (delBtn) {
+      delBtn.onclick = async e => {
+        e.stopPropagation();
+        const attId = delBtn.dataset.attId;
+        if (!attId) return;
+        if (confirm('Delete this file?')) {
+          await api(`/api/attachments/${attId}`, { method: 'DELETE' });
+          openCardModal(cardId);
+        }
+      };
+    }
+    if (zoomBtn) {
+      zoomBtn.onclick = e => {
+        e.stopPropagation();
+        const att = fileAttachments[activeSlide];
+        if (att) window.open(`/api/attachments/${att.id}/file`, '_blank');
+      };
+    }
+    thumbs.forEach(th => {
+      th.onclick = e => {
+        e.stopPropagation();
+        renderSlide(parseInt(th.dataset.slideIdx, 10));
+      };
+    });
+  }
+
+  // Delete Link Attachment
+  p.querySelectorAll('[data-att-del]').forEach(btn => {
+    btn.onclick = async e => {
+      e.stopPropagation();
+      const attId = btn.dataset.attDel;
+      if (confirm('Delete this link?')) {
+        await api(`/api/attachments/${attId}`, { method: 'DELETE' });
+        openCardModal(cardId);
+      }
+    };
+  });
+
+  // Add Comment
+  const commentInput = p.querySelector('#new-comment-input');
+  const commentBtn = p.querySelector('#new-comment-btn');
+  commentBtn.onclick = async () => {
+    const val = commentInput.value.trim();
+    if (!val) return;
+    if (SERVER_MODE && getToken()) {
+      try {
+        await api(`/api/tasks/${cardId}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ content: val }),
+        });
+        openCardModal(cardId);
+      } catch (e) { alert(e.message); }
+    }
+  };
+
+  // AI Trigger
+  setupAiPanel(p, card);
+  p.querySelector('#run-ai-btn').onclick = async () => {
+    if (!(SERVER_MODE && getToken())) return;
+    try {
+      const repoVal = p.querySelector('#cm-repo').value;
+      const branchVal = p.querySelector('#cm-branch').value;
+      if (!repoVal) { showToast('Pick a repository first'); return; }
+      if (repoVal !== (card.github_repo || '') || branchVal !== (card.github_base_branch || '')) {
+        await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify({
+          ...repoFields(repoVal), github_base_branch: branchVal || null,
+        }) });
+      }
+      await api(`/api/tasks/${cardId}/ai-runs`, { method: 'POST', body: '{}' });
+      showToast('AI run queued for ' + (card.task_key || 'task'));
+      openCardModal(cardId);
+    } catch (e) { showToast(e.message); }
+  };
+
+  p.querySelector('#plan-ai-btn').onclick = async () => {
+    if (!(SERVER_MODE && getToken())) return;
+    try {
+      const repoVal = p.querySelector('#cm-repo').value;
+      if (repoVal !== (card.github_repo || '')) {
+        await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify(repoFields(repoVal)) });
+      }
+      await api(`/api/tasks/${cardId}/ai-plan`, { method: 'POST', body: '{}' });
+      showToast('AI is planning ' + (card.task_key || 'task'));
+      openCardModal(cardId);
+    } catch (e) { showToast(e.message); }
+  };
+  p.querySelectorAll('[data-open-task]').forEach(a => {
+    a.onclick = e => { e.preventDefault(); openCardModal(Number(a.dataset.openTask)); };
+  });
+
+  // Delete Task
+  p.querySelector('[data-x="del"]').onclick = async () => {
+    if (SERVER_MODE && getToken()) {
+      try {
+        await api(`/api/tasks/${cardId}`, { method: 'DELETE' });
+        closeOverlay();
+        refreshState();
+      } catch (e) { alert(e.message); }
+      return;
+    }
+    for (const b of state.boards) for (const c of b.columns) {
+      const i = c.cards.findIndex(x => String(x.id) === String(cardId));
+      if (i >= 0) { c.cards.splice(i, 1); break; }
+    }
+    closeOverlay(); save(); render();
+  };
+
+  // Save Task Changes
+  p.querySelector('[data-x="ok"]').onclick = async () => {
+    const newTitle = title.value.trim() || card.title;
+    const newDesc = desc.value.trim();
+    const newAc = ac.value.trim();
+    const newPriority = prioritySel.value;
+    const newDue = due.value || undefined;
+
+    card.title = newTitle;
+    card.desc = newDesc;
+    card.acceptance_criteria = newAc;
+    card.priority = newPriority;
+    card.due = newDue;
+    touch(card);
+
+    if (SERVER_MODE && getToken()) {
+      try {
+        await api(`/api/tasks/${cardId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: newTitle,
+            description: newDesc,
+            acceptance_criteria: newAc,
+            priority: newPriority,
+            due_date: newDue,
+            ...repoFields(p.querySelector('#cm-repo').value),
+            github_base_branch: p.querySelector('#cm-branch').value || null,
+          }),
+        });
+        closeOverlay();
+        refreshState();
+        return;
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+    closeOverlay(); save(); render();
+  };
+}
+
+function inlineRename(el, value, onOk) {
+  const input = document.createElement('input');
+  input.className = 'inline-input';
+  input.value = value;
+  el.replaceWith(input);
+  input.focus(); input.select();
+  let done = false;
+  const commit = ok => {
+    if (done) return; done = true;
+    const v = input.value.trim();
+    render();
+    if (ok && v && v !== value) onOk(v);
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Enter') commit(true);
+    if (e.key === 'Escape') commit(false);
+  };
+  input.onblur = () => commit(true);
+}
+
+/* ---------- context menu ---------- */
+function closeMenu() { menuEl?.remove(); menuEl = null; }
+function openMenu(x, y, items) {
+  closeMenu();
+  menuEl = document.createElement('div');
+  menuEl.className = 'menu';
+  for (const it of items) {
+    const btn = document.createElement('button');
+    btn.textContent = it.label;
+    if (it.warn) btn.className = 'warn';
+    btn.onclick = () => { closeMenu(); it.fn(); };
+    menuEl.appendChild(btn);
+  }
+  document.body.appendChild(menuEl);
+  const r = menuEl.getBoundingClientRect();
+  menuEl.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
+  menuEl.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+}
+
+/* ---------- quick add ---------- */
+function quickAdd(colId) {
+  const list = document.querySelector(`.card-list[data-col="${colId}"]`);
+  if (!list) return;
+  const input = document.createElement('input');
+  input.className = 'inline-input';
+  input.placeholder = 'Task title… (Enter to add)';
+  list.appendChild(input);
+  input.focus();
+  const close = () => { if (input.isConnected) render(); };
+  input.onkeydown = e => {
+    if (e.key === 'Enter') {
+      const v = input.value.trim();
+      if (v) { addCard(colId, v); quickAdd(colId); }
+    } else if (e.key === 'Escape') close();
+  };
+  input.onblur = close;
+}
+
+/* ============================================================
+   Drag & drop (native HTML5)
+   ============================================================ */
+document.addEventListener('dragstart', e => {
+  const cardEl = e.target.closest?.('.card');
+  if (cardEl) {
+    drag = { type: 'card', cardId: cardEl.dataset.card };
+    cardEl.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', cardEl.dataset.card);
+    return;
+  }
+  const head = e.target.closest?.('.column-head');
+  if (head) {
+    const colEl = head.closest('.column');
+    drag = { type: 'column', colId: colEl.dataset.col };
+    colEl.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', colEl.dataset.col);
+  }
+});
+
+document.addEventListener('dragend', () => {
+  drag = null;
+  document.querySelectorAll('.dragging,.drop-before,.drop-after,.drop-side,.drop-side-left').forEach(el => el.classList.remove('dragging', 'drop-before', 'drop-after', 'drop-side', 'drop-side-left'));
+});
+
+document.addEventListener('dragover', e => {
+  if (!drag) return;
+  const colEl = e.target.closest?.('.column');
+  if (!colEl) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+
+  if (drag.type === 'card') {
+    document.querySelectorAll('.drop-before,.drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'));
+    const cardEl = e.target.closest('.card');
+    if (cardEl && String(cardEl.dataset.card) !== String(drag.cardId)) {
+      const r = cardEl.getBoundingClientRect();
+      cardEl.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+    }
+  } else {
+    document.querySelectorAll('.drop-side,.drop-side-left').forEach(el => el.classList.remove('drop-side', 'drop-side-left'));
+    if (String(colEl.dataset.col) !== String(drag.colId)) {
+      const r = colEl.getBoundingClientRect();
+      colEl.classList.add(e.clientX < r.left + r.width / 2 ? 'drop-side-left' : 'drop-side');
+    }
+  }
+});
+
+document.addEventListener('drop', e => {
+  if (!drag) return;
+  const colEl = e.target.closest?.('.column');
+  if (!colEl) return;
+  e.preventDefault();
+  const targetColId = colEl.dataset.col;
+  const b = board();
+
+  if (drag.type === 'card') {
+    const toCol = b.columns.find(c => String(c.id) === String(targetColId));
+    const hovered = document.querySelector('.drop-before,.drop-after');
+    let index = toCol.cards.length;
+    if (hovered) {
+      const r = hovered.getBoundingClientRect();
+      const before = e.clientY < r.top + r.height / 2;
+      const i = toCol.cards.findIndex(c => String(c.id) === String(hovered.dataset.card));
+      index = before ? i : i + 1;
+    }
+    moveCard(drag.cardId, targetColId, index);
+  } else {
+    const from = b.columns.findIndex(c => String(c.id) === String(drag.colId));
+    const to = b.columns.findIndex(c => String(c.id) === String(targetColId));
+    const r = colEl.getBoundingClientRect();
+    let index = e.clientX < r.left + r.width / 2 ? to : to + 1;
+    if (from < to) index -= 1;
+    moveColumn(drag.colId, index);
+  }
+  drag = null;
+});
+
+/* ============================================================
+   Dom refs
+   ============================================================ */
+const $ = sel => document.querySelector(sel);
+const overlay = document.getElementById('overlay');
+
+/* ============================================================
+   Global events
+   ============================================================ */
+document.addEventListener('click', e => {
+  const actionEl = e.target.closest('[data-action]');
+
+  // card click → modal
+  const cardEl = e.target.closest('.card');
+  if (cardEl && !actionEl) { openCardModal(cardEl.dataset.card); return; }
+
+  // board item click
+  const boardItem = e.target.closest('.board-item');
+  if (boardItem) { state.activeId = boardItem.dataset.board; search = ''; $('#search').value = ''; render(); return; }
+
+  if (!actionEl) { closeMenu(); return; }
+  const action = actionEl.dataset.action;
+
+  if (action === 'quick-add') quickAdd(actionEl.dataset.col);
+  if (action === 'ai-settings') openAiSettings();
+  if (action === 'add-column') addColumn();
+
+  if (action === 'col-menu') {
+    e.stopPropagation();
+    const colId = actionEl.dataset.col;
+    const r = actionEl.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 4, [
+      { label: 'Rename', fn: () => inlineRename(document.querySelector(`.column[data-col="${colId}"] h3`), board().columns.find(c => String(c.id) === String(colId)).name, v => renameColumn(colId, v)) },
+      { label: 'Move left', fn: () => moveColumn(colId, board().columns.findIndex(c => String(c.id) === String(colId)) - 1) },
+      { label: 'Move right', fn: () => moveColumn(colId, board().columns.findIndex(c => String(c.id) === String(colId)) + 2) },
+      { label: 'Delete column', warn: true, fn: () => showConfirm('Delete this column?', 'Its tasks will be removed too.', () => deleteColumn(colId)) },
+    ]);
+  }
+
+  if (action === 'rename-col') {
+    const colEl = e.target.closest('.column');
+    const col = board().columns.find(c => String(c.id) === String(colEl.dataset.col));
+    inlineRename(actionEl, col.name, v => renameColumn(col.id, v));
+  }
+
+  if (action === 'delete-board') showConfirm('Delete this board?', 'This action cannot be undone.', deleteBoard);
+
+  // sidebar actions
+  if (action === 'generate-api-key') generateApiKey();
+  if (action === 'revoke-api-key') showConfirm('Revoke API key?', 'Applications using this key will stop working.', revokeApiKey);
+  if (action === 'copy-api-key') copyApiKey();
+  if (action === 'toggle-theme') applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+  if (action === 'logout') {
+    (async () => {
+      try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
+      clearAuth();
+      location.reload();
+    })();
+  }
+});
+
+overlay.addEventListener('mousedown', e => { if (e.target === overlay) closeOverlay(); });
+document.addEventListener('mousedown', e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
+
+$('#new-board').addEventListener('click', () => showPrompt('New board', 'Board name…', '', addBoard));
+$('#empty-create').addEventListener('click', () => showPrompt('New board', 'Board name…', '', addBoard));
+
+$('#search').addEventListener('input', e => { search = e.target.value; renderColumns(board()); });
+
+document.addEventListener('keydown', e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+  if (e.key === 'Escape') { closeOverlay(); closeMenu(); return; }
+  if (typing) return;
+  if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
+  if (e.key.toLowerCase() === 'n' && board()) {
+    e.preventDefault();
+    const col = board().columns[0];
+    if (col) quickAdd(col.id);
+  }
+});
+
+/* ---------- boot ---------- */
+init();
+
+
+/* ============================================================
+   AI Agent & GitHub integration
+   ============================================================ */
+let aiPanelTaskId = null;
+
+function fmtTime(t) {
+  return t ? new Date(t).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' }) : '';
+}
+
+let ghRepoCache = null;   // repos of every connected GitHub account (per page load)
+const ghBranchCache = {}; // "owner/name" -> {default_branch, branches}
+
+async function loadGithubRepos() {
+  if (ghRepoCache) return ghRepoCache;
+  const gh = await api('/api/github/account');
+  if (!gh.connected) {
+    // No account: fall back to repos saved earlier with their own token
+    const { repos } = await api('/api/github/repos');
+    return { connected: false, accounts: [], repos: repos.map(r => ({ full_name: r.full_name, default_branch: r.default_branch, can_push: true })) };
+  }
+  // One list per account; a repo reachable from several accounts is listed once,
+  // under the first account that can push to it.
+  const lists = await Promise.all(gh.accounts.map(async acc => {
+    const repos = [];
+    for (let page = 1; page <= 10; page++) {
+      try {
+        const res = await api(`/api/github/available-repos?account=${acc.id}&page=${page}`);
+        repos.push(...res.repos);
+        if (!res.has_more) break;
+      } catch (e) { showToast(`@${acc.login}: ${e.message}`); break; }
+    }
+    return repos;
+  }));
+  const byName = new Map();
+  for (const r of lists.flat()) {
+    const seen = byName.get(r.full_name);
+    if (!seen || (!seen.can_push && r.can_push)) byName.set(r.full_name, r);
+  }
+  ghRepoCache = { connected: true, accounts: gh.accounts, repos: [...byName.values()] };
+  return ghRepoCache;
+}
+
+function repoAccountOf(full) {
+  const r = ghRepoCache && ghRepoCache.repos.find(x => x.full_name === full);
+  return r ? r.account_id : null;
+}
+
+// Fields to PATCH on a task for the repo picked in the card's select.
+function repoFields(repoVal) {
+  const f = { github_repo: repoVal || null };
+  const acc = repoVal && repoAccountOf(repoVal);
+  if (acc) f.github_account_id = acc;
+  return f;
+}
+
+async function loadBranches(full) {
+  if (!ghBranchCache[full]) {
+    const acc = repoAccountOf(full);
+    ghBranchCache[full] = await api(`/api/github/branches?repo=${encodeURIComponent(full)}${acc ? '&account=' + acc : ''}`);
+  }
+  return ghBranchCache[full];
+}
+
+function repoOptionsHtml(accounts, repos, current) {
+  const opt = n => `<option value="${esc(n)}" ${n === current ? 'selected' : ''}>${esc(n)}</option>`;
+  const names = repos.map(r => r.full_name);
+  const extra = current && !names.includes(current) ? opt(current) : '';
+  if (accounts.length < 2) return '<option value="">Pick a repository</option>' + extra + names.map(opt).join('');
+  return '<option value="">Pick a repository</option>' + extra + accounts.map(a => {
+    const own = repos.filter(r => r.account_id === a.id).map(r => r.full_name);
+    return own.length ? `<optgroup label="@${esc(a.login)}">${own.map(opt).join('')}</optgroup>` : '';
+  }).join('');
+}
+
+async function fillBranchSelect(sel, full, current) {
+  if (!full) {
+    sel.innerHTML = '<option value="">Pick a repository first</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = true;
+  sel.innerHTML = '<option value="">Loading branches…</option>';
+  try {
+    const { branches, default_branch } = await loadBranches(full);
+    const pick = current && branches.includes(current) ? current : default_branch;
+    sel.innerHTML = branches.map(b =>
+      `<option value="${esc(b)}" ${b === pick ? 'selected' : ''}>${esc(b)}${b === default_branch ? ' (default)' : ''}</option>`
+    ).join('');
+    sel.disabled = false;
+  } catch (e) {
+    sel.innerHTML = `<option value="${esc(current || '')}">${esc(current || 'default branch')}</option>`;
+    sel.disabled = false;
+  }
+}
+
+async function setupAiPanel(p, card) {
+  aiPanelTaskId = String(card.id);
+  if (!(SERVER_MODE && getToken())) return;
+  const repoSel = p.querySelector('#cm-repo');
+  const branchSel = p.querySelector('#cm-branch');
+  if (repoSel) {
+    try {
+      const { connected, accounts, repos } = await loadGithubRepos();
+      if (!repos.length) {
+        repoSel.innerHTML = `<option value="">${connected ? 'No repositories in your GitHub accounts' : 'Connect GitHub first (GitHub & AI menu)'}</option>`;
+      } else {
+        repoSel.innerHTML = repoOptionsHtml(accounts, repos, card.github_repo);
+      }
+      repoSel.onchange = () => fillBranchSelect(branchSel, repoSel.value, null);
+      fillBranchSelect(branchSel, repoSel.value, card.github_base_branch);
+    } catch (e) {
+      repoSel.innerHTML = `<option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Could not load repositories')}</option>`;
+    }
+  }
+  loadAiRuns(card.id);
+}
+
+function planLinksHtml(card) {
+  const row = t => `<div class="plan-link ${t.done ? 'is-done' : ''}">
+      <a class="text-link" href="#" data-open-task="${t.id}">${esc(t.task_key)}</a>
+      <span class="plan-link-title">${esc(t.title)}</span>
+      <span class="ai-status-badge ai-${esc(t.done ? 'DONE_OK' : (t.ai_status || 'IDLE'))}">${esc(t.done ? 'Done' : aiLabel(t.ai_status || 'IDLE'))}</span>
+    </div>`;
+  const deps = card.depends_on || [];
+  const kids = card.plan_children || [];
+  if (!deps.length && !kids.length) return '';
+  return `<div>
+      ${deps.length ? `<label class="jira-section-title">Starts after</label><div class="side-box">${deps.map(row).join('')}</div>` : ''}
+      ${kids.length ? `<label class="jira-section-title">Plan (${kids.filter(k => k.done).length}/${kids.length} done)</label><div class="side-box">${kids.map(row).join('')}</div>` : ''}
+    </div>`;
+}
+
+async function loadAiRuns(taskId) {
+  const el = document.getElementById('cm-ai-runs');
+  if (!el) return;
+  try {
+    const { runs } = await api(`/api/tasks/${taskId}/ai-runs`);
+    if (!runs.length) { el.innerHTML = ''; return; }
+    const r = runs[0];
+    el.innerHTML = `
+      <label class="jira-section-title">AI Run #${r.id}</label>
+      <div class="ai-run-meta">
+        <span class="ai-status-badge ai-${esc(r.status)}">${esc(aiLabel(r.status))}</span>
+        ${r.worker_id ? `<span>worker ${esc(r.worker_id)}</span>` : ''}
+        ${r.model && r.model !== 'pending' ? `<span>${esc(r.model)}</span>` : ''}
+        ${r.attempt > 1 ? `<span>attempt ${r.attempt}</span>` : ''}
+      </div>
+      ${r.pr_url ? `<a class="text-link small-text" href="${esc(r.pr_url)}" target="_blank" rel="noopener">PR #${esc(r.pr_number || '')}</a>` : ''}
+      ${r.deploy_url ? `<a class="text-link small-text" href="${esc(r.deploy_url)}" target="_blank" rel="noopener">${esc(r.deploy_url)}</a>` : ''}
+      ${r.kind === 'plan' && r.status === 'PLANNED' ? `<div class="field-hint">The planned cards are listed under Plan.</div>` : ''}
+      ${r.status === 'WAITING_USER' && r.question ? `
+        <div class="ai-question">
+          <div class="ai-question-label">The AI asks</div>
+          <div class="ai-question-body">${esc(r.question)}</div>
+          <div class="field-hint">Reply in a comment. The AI continues from the same branch.</div>
+        </div>` : ''}
+      ${r.status === 'QUEUED' && r.not_before && new Date(r.not_before) > new Date() ? `
+        <div class="field-hint">All models are rate-limited. Retrying around ${esc(new Date(r.not_before).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}))}.</div>` : ''}
+      ${r.error_message ? `<div class="ai-run-error">${esc(r.error_message)}</div>` : ''}
+      <pre class="ai-log" id="cm-ai-log">${(r.logs || []).map(l => esc(l.message)).join('\n')}</pre>
+      ${runs.length > 1 ? `<div class="field-hint">History: ${runs.slice(1).map(x => `#${x.id} ${esc(x.status)}`).join(' · ')}</div>` : ''}`;
+    const log = document.getElementById('cm-ai-log');
+    if (log) { log.dataset.runId = r.id; log.scrollTop = log.scrollHeight; }
+  } catch {}
+}
+
+function appendAgentLog(payload) {
+  if (!payload || String(payload.task_id) !== aiPanelTaskId) return;
+  const log = document.getElementById('cm-ai-log');
+  if (!log || String(log.dataset.runId) !== String(payload.run_id)) { loadAiRuns(payload.task_id); return; }
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  log.textContent += (log.textContent ? '\n' : '') + (payload.lines || []).join('\n');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function refreshAiPanel(payload) {
+  if (!payload || String(payload.task_id) !== aiPanelTaskId) return;
+  const badge = document.getElementById('cm-ai-status');
+  if (badge) { badge.className = `ai-status-badge ai-${payload.ai_status}`; badge.textContent = aiLabel(payload.ai_status); }
+  loadAiRuns(payload.task_id);
+}
+
+async function loadWorkerTokens(p) {
+  const list = p.querySelector('#wt-list');
+  try {
+    const { tokens } = await api('/api/agent/worker-tokens');
+    list.innerHTML = tokens.map(t => `
+      <div class="ai-list-row">
+        <div><strong>${esc(t.name)}</strong> <code class="ai-sub">${esc(t.token_prefix)}…</code>
+          <div class="ai-sub">${t.last_used_at ? 'used ' + esc(fmtTime(t.last_used_at)) : 'never used'}</div>
+        </div>
+        <button class="ghost small" data-wt-revoke="${t.id}">Revoke</button>
+      </div>`).join('');
+  } catch (e) { list.innerHTML = `<p class="settings-p">${esc(e.message)}</p>`; return; }
+  list.querySelectorAll('[data-wt-revoke]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('Revoke this token? Workers using it stop right away.')) return;
+    try { await api(`/api/agent/worker-tokens/${btn.dataset.wtRevoke}`, { method: 'DELETE' }); loadWorkerTokens(p); }
+    catch (e) { showToast(e.message); }
+  });
+  p.querySelector('#wt-create').onclick = async () => {
+    const name = p.querySelector('#wt-name').value.trim() || 'worker';
+    try {
+      const t = await api('/api/agent/worker-tokens', { method: 'POST', body: JSON.stringify({ name }) });
+      const box = p.querySelector('#wt-new');
+      box.hidden = false;
+      box.innerHTML = `<p class="settings-p">Copy it now. It won't be shown again:</p><code class="token-reveal">${esc(t.token)}</code>`;
+      p.querySelector('#wt-name').value = '';
+      loadWorkerTokens(p);
+    } catch (e) { showToast(e.message); }
+  };
+}
+
+async function openAiSettings() {
+  if (!(SERVER_MODE && getToken())) { showToast('Only available in server mode'); return; }
+  aiPanelTaskId = null;
+  const b = board();
+  let workers = [], gh = { configured: false, connected: false };
+  try {
+    [{ workers }, gh] = await Promise.all([api('/api/agent/workers'), api('/api/github/account')]);
+  } catch (e) { showToast(e.message); return; }
+  const online = workers.filter(w => w.online).length;
+
+  const p = openOverlay(`
+    <div class="jira-modal-header">
+      <span class="modal-title">GitHub &amp; AI</span>
+      <button class="icon-btn" data-x="close" title="Close">✕</button>
+    </div>
+    <div class="ai-settings">
+      <section>
+        <h4 class="settings-h">GitHub accounts${gh.connected ? ` <span class="settings-h-sub">${gh.accounts.length} connected</span>` : ''}</h4>
+        ${gh.connected ? `
+          <p class="settings-p">Repositories from every account can be picked on a card. The AI uses the account that owns the repository.</p>
+          <div class="ai-list">${gh.accounts.map(a => `
+            <div class="gh-account">
+              ${a.avatar_url ? `<img class="gh-avatar" src="${esc(a.avatar_url)}" alt="">` : ''}
+              <div class="gh-account-info"><strong>@${esc(a.login)}</strong></div>
+              <button class="ghost small" data-gh-disconnect="${a.id}" data-login="${esc(a.login)}">Disconnect</button>
+            </div>`).join('')}
+          </div>
+          ${gh.configured ? `<button class="ghost small" id="gh-connect">${ico('plus')} Add GitHub account</button>
+          <p class="field-hint">GitHub shows an account picker. If the other account isn't listed, sign in to it on github.com first (profile menu, Add account).</p>` : ''}`
+        : gh.configured
+          ? `<p class="settings-p">Connect an account so your repositories and branches can be picked on cards. You can add more accounts later.</p>
+             <button class="gh-login" id="gh-connect">Login with GitHub</button>`
+          : `<p class="settings-p">GitHub sign-in is not set up. Set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in <code>.env</code>, then restart the server.</p>`}
+      </section>
+
+      <section>
+        <h4 class="settings-h">Columns that start the AI${b ? ` <span class="settings-h-sub">${esc(b.name)}</span>` : ''}</h4>
+        <p class="settings-p">Cards moved into a checked column are picked up by the AI. Once the PR is open, the card moves to the target column.</p>
+        <div class="ai-list">
+          ${(b ? b.columns : []).map(c => `
+            <div class="ai-list-row">
+              <label class="check-row">
+                <input type="checkbox" data-col-trigger="${c.id}" ${c.ai_trigger ? 'checked' : ''}> ${esc(c.name)}
+              </label>
+              <select class="auth-input select-sm" data-col-done="${c.id}" ${c.ai_trigger ? '' : 'hidden'}>
+                <option value="">When done: stay here</option>
+                ${b.columns.filter(o => o.id !== c.id).map(o => `<option value="${o.id}" ${String(o.id) === String(c.ai_done_column_id) ? 'selected' : ''}>Move to ${esc(o.name)}</option>`).join('')}
+              </select>
+            </div>`).join('')}
+        </div>
+      </section>
+
+      <section>
+        <h4 class="settings-h">Worker <span class="settings-h-sub">${online} online</span></h4>
+        ${workers.length ? `<div class="ai-list">${workers.map(w => `
+            <div class="ai-list-row">
+              <div><span class="worker-dot ${w.online ? 'on' : ''}"></span><strong>${esc(w.name)}</strong> <span class="ai-sub">${esc(w.hostname || '')}</span>
+                <div class="ai-sub">${esc((w.providers || []).join(' → '))}</div>
+              </div>
+              <span class="ai-sub">${w.online ? esc(w.status) + (w.current_run_id && w.status === 'RUNNING' ? ' #' + w.current_run_id : '') : 'offline · ' + esc(fmtTime(w.last_seen_at))}</span>
+            </div>`).join('')}</div>`
+          : '<p class="settings-p">No workers connected. Run <code>python worker/worker.py --config worker.toml</code> (see worker/README.md).</p>'}
+      </section>
+
+      <section>
+        <h4 class="settings-h">Worker tokens</h4>
+        <p class="settings-p">For workers and Fleet. A token can only claim and report AI runs; it cannot change boards.</p>
+        <div class="ai-list" id="wt-list"></div>
+        <div class="inline-form">
+          <input class="auth-input grow" id="wt-name" placeholder="Name, e.g. fleet-control">
+          <button class="ghost small" id="wt-create">Create token</button>
+        </div>
+        <div id="wt-new" hidden></div>
+      </section>
+    </div>`, 'jira-modal settings-modal');
+  loadWorkerTokens(p);
+
+  p.querySelector('[data-x="close"]').onclick = closeOverlay;
+  const ghConnect = p.querySelector('#gh-connect');
+  if (ghConnect) ghConnect.onclick = async () => {
+    try {
+      const { url } = await api('/api/github/oauth-start', { method: 'POST' });
+      location.href = url;
+    } catch (e) { showToast(e.message); }
+  };
+  p.querySelectorAll('[data-gh-disconnect]').forEach(btn => btn.onclick = async () => {
+    if (!confirm(`Disconnect @${btn.dataset.login}? The AI can't work on its repositories until it's connected again.`)) return;
+    try {
+      const { message } = await api(`/api/github/accounts/${btn.dataset.ghDisconnect}`, { method: 'DELETE' });
+      ghRepoCache = null;
+      showToast(message);
+      openAiSettings();
+    } catch (e) { showToast(e.message); }
+  });
+  p.querySelectorAll('[data-col-trigger]').forEach(cb => cb.onchange = async () => {
+    try {
+      await api(`/api/columns/${cb.dataset.colTrigger}`, { method: 'PATCH', body: JSON.stringify({ ai_trigger: cb.checked }) });
+      await refreshState(); openAiSettings();
+    } catch (e) { showToast(e.message); }
+  });
+  p.querySelectorAll('[data-col-done]').forEach(sel => sel.onchange = async () => {
+    try {
+      await api(`/api/columns/${sel.dataset.colDone}`, { method: 'PATCH', body: JSON.stringify({ ai_done_column_id: sel.value ? Number(sel.value) : null }) });
+      await refreshState();
+    } catch (e) { showToast(e.message); }
+  });
+}

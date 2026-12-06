@@ -1,0 +1,47 @@
+# ============================================================
+# Kanban AI Worker config. Copy to worker.toml on EVERY server.
+# ============================================================
+
+# Unique name per server (shown in the "Workers" UI)
+worker_name = "server-a"
+
+# Kanban server URL (run.py) and a user API key or worker token (create one in the Kanban sidebar)
+kanban_url = "http://your-kanban-host:8000"
+api_key = "PASTE_API_KEY_FROM_SIDEBAR"
+
+poll_interval = 10        # seconds between queue checks
+timeout_minutes = 20      # aider time limit per provider
+draft_pr = false
+# workdir = "/var/tmp/kanban-worker"
+# aider_bin = "aider"
+git_name = "Kanban AI Bot"
+git_email = "kanban-ai@users.noreply.github.com"
+
+# ------------------------------------------------------------
+# Free AI providers, tried IN ORDER. If one hits a rate limit (429),
+# errors, or makes no changes, the next one is tried.
+# Remove the ones you don't use. Model names use the LiteLLM/aider
+# format; check each provider for current model names.
+# ------------------------------------------------------------
+
+# 1) Local Ollama: free, no limits, needs GPU/RAM (14b ≈ 10 GB VRAM)
+#    ollama pull qwen2.5-coder:14b
+[[providers]]
+model = "ollama_chat/qwen2.5-coder:14b"
+env = { OLLAMA_API_BASE = "http://127.0.0.1:11434" }
+aider_args = ["--edit-format", "whole"]   # small models are more stable with the 'whole' format
+
+# 2) OpenRouter: models ending in ':free' (https://openrouter.ai/models?q=free)
+[[providers]]
+model = "openrouter/qwen/qwen3-coder:free"
+env = { OPENROUTER_API_KEY = "sk-or-..." }
+
+# 3) Google Gemini free tier (https://aistudio.google.com/apikey)
+[[providers]]
+model = "gemini/gemini-2.5-flash"
+env = { GEMINI_API_KEY = "..." }
+
+# 4) Groq free tier (https://console.groq.com/keys)
+[[providers]]
+model = "groq/llama-3.3-70b-versatile"
+env = { GROQ_API_KEY = "gsk_..." }

@@ -1,0 +1,182 @@
+# AI-Powered Kanban Platform
+
+A modern AI-powered Kanban platform built on **PostgreSQL + pgvector**, **Beacon (WebSocket relay and Frames storage)**, **MCP (Model Context Protocol)** and **GitHub**.
+
+Inspired by the Jira workflow, but light, fast and out of the way.
+
+---
+
+## Features
+
+- **PostgreSQL 15+ and pgvector**: a solid relational schema, an HNSW index for cosine vector search, and automatic versioned migrations.
+- **Jira-style workflow**: 7 standard columns (*Backlog*, *To Do*, *In Progress*, *Code Review*, *UI Review*, *Functional Test*, *Done*) that you can configure.
+- **Rich task cards**:
+  - Automatic task keys (e.g. `KAN-1`, `KAN-2`).
+  - Priority badges (`LOW`, `MEDIUM`, `HIGH`, `URGENT`).
+  - Subtask progress (`☑ 2/3`).
+  - Attachment count and image thumbnails.
+  - GitHub branch indicator (`🌿 feat/KAN-2`).
+  - AI work status (`🤖 IDLE`, `RUNNING`, `PR_CREATED`).
+- **Full task detail modal**:
+  - Title and description.
+  - Acceptance criteria for the team and the AI agent.
+  - Interactive subtasks with inline checkboxes.
+  - Attachment gallery: public image URLs and local uploads straight to **Beacon Frames Storage**.
+  - Comment thread and live activity log.
+- **Real-time sync via Beacon**:
+  - WebSocket relay (`ws://...:9001`) with `app_name: "kanban"`. Card moves and AI updates sync across browsers without polling.
+- **DB-backed MCP server**:
+  - A stdio MCP server (`mcp_server.py`) connected directly to PostgreSQL, so AI coding assistants can run tools.
+- **English UI with dark and light themes**, and a landing page at `/` when signed out.
+
+---
+
+## AI Worker: comment → In Progress → pull request
+
+Like Jira + Claude, but using **free** AI (Ollama, OpenRouter `:free`, Gemini, Groq), and it can run on **many servers**.
+
+1. Sidebar → **GitHub & AI** → **Login with GitHub**. Add more accounts (personal, work, organization) with **Add GitHub account**; GitHub shows an account picker. Repos from all accounts appear on the card, and the worker uses the token of the account that owns the repo.
+2. On the card: pick a repo and base branch (loaded from the GitHub account), then write a comment `@ai <instruction>`.
+3. Drag the card to the ⚡ AI column (default **In Progress**) → status `QUEUED`.
+4. A worker (`worker/worker.py`, on any server) takes the job, runs **Aider** with providers in order (falling back on rate limits), pushes a branch `ai/KAN-x-...`, and opens a PR.
+5. The card gets an AI comment with the PR link and moves to **Code Review**. The log shows live in the card detail.
+
+```
+Browser ─▶ API (move_task) ─▶ agent_runs (QUEUED) ◀─ claim (FOR UPDATE SKIP LOCKED) ─ worker@A / worker@B / worker@C ...
+```
+
+See [`worker/README.md`](worker/README.md) for worker setup and provider configuration.
+
+### The AI asks, you answer
+
+- When the AI needs a decision only you can make (for example, which payment gateway, or a credential),
+  the run stops with status **Waiting for answer** (`WAITING_USER`). The question appears as an AI comment
+  and in the card's AI panel. Work done so far is saved on the branch.
+- **Reply with a comment** on that card. A new run starts with the question and your answer as context,
+  and continues on the same branch.
+- When every AI model is rate-limited, the run is requeued with status **Waiting for quota** (`WAITING_QUOTA`)
+  and is picked up again after the wait time (`agent_runs.not_before`).
+
+### AI plan, auto-merge, deploy (with Fleet)
+
+- The **Plan with AI** button on a card (`POST /api/tasks/<id>/ai-plan`) creates a `kind=plan` run. Fleet
+  splits the card into child cards with dependencies, and creates a new GitHub repo if the card has none.
+- Child cards with no dependencies go straight to the AI column. The rest get status **Waiting on other cards** (`BLOCKED`)
+  and start once every card they wait on is finished, meaning merged or moved to Done.
+  The card detail shows "Starts after" and a "Plan" list.
+- When Fleet uses auto-merge, `complete` can carry `merged`, `deploy_status` (`ok`/`failed`/`skipped`)
+  and `deploy_url`. Merged cards move to Done (status **Merged**/**Deployed**). A failed deploy is
+  rolled back to the old version, and the card stays in Code Review (**Deploy failed**).
+- The older worker (`worker/worker.py`) only takes code runs. Fleet sends `kinds: ["code","plan"]` when claiming.
+
+### Worker tokens
+
+Sidebar → **GitHub & AI** → **Worker tokens** → *Create token*. A `kwt_…` token can only call the worker protocol
+(`/api/agent/claim`, `/api/agent/runs/*`, `/api/agent/projects`, `/api/agent/answers`); it cannot read or change boards. Use it for
+`worker/worker.py` or [Fleet](../fleet) instead of a user API key. Tokens can be revoked at any time.
+
+More worker endpoints: `POST /api/agent/runs/<id>/ask` (`question`, `summary`), `/comment` (`content`),
+`/wait-quota` (`retry_after_seconds`), `/plan` (`repo`, `tasks[]` with `ref`/`depends_on`, `fleet_meta`),
+`POST /api/agent/projects` (`title`, `description`, `repo?`, `kind?`: a new card plus a plan run, or `kind: "code"` for a single task in a repo; used by the Fleet dashboard, CLI and schedules), and
+`POST /api/agent/answers` (`task_key`, `text`, `source`): answers from Convera/Telegram/Discord are posted as a user comment, then the waiting run continues.
+
+| File | Role |
+|---|---|
+| `server/agent_api.py` | AI run queue, column triggers, GitHub repos (encrypted tokens), worker protocol |
+| `server/github_oauth.py` | Login with GitHub (OAuth App), account repo list, fallback token for workers |
+| `migrations/003_github_oauth.sql` | `github_accounts` table (encrypted OAuth tokens) |
+| `migrations/002_ai_worker.sql` | Queue columns, `agent_workers`, `board_columns.ai_trigger` |
+| `migrations/005_agent_hitl.sql` | AI questions (`WAITING_USER`), requeue when quota runs out, `worker_tokens` |
+| `migrations/006_agent_planner.sql` | `agent_runs.kind/merged/deploy_*`, `tasks.plan_parent_id/fleet_meta/deploy_url`, `task_dependencies` |
+| `migrations/007_github_multi_account.sql` | Multiple GitHub accounts per user (`github_accounts.id`), `github_repos.account_id` |
+| `worker/worker.py` | Worker: clone → aider → push → PR (stdlib + git + aider) |
+
+---
+
+## Components
+
+| File / directory | Role |
+|---|---|
+| `index.html`, `styles.css`, `app.js` | Kanban UI (vanilla JS SPA, dark/light theme, Jira-style modal, drag and drop) |
+| `run.py` | Server entry point (runs auto-migration, then the HTTP server). `db_server.py` is the old name and still works |
+| `server/db.py` | PostgreSQL connection pooling (`ThreadedConnectionPool`) and transaction manager |
+| `server/migrate.py` | Automatic migration runner, tracked in the `schema_migrations` table |
+| `migrations/` | Ordered SQL DDL migration files (`001_initial_schema.sql`, and so on) |
+| `server/beacon.py` | Beacon client for the WebSocket relay (`port 9001`) and Frames API (`port 9002`) |
+| `server/auth_api.py` | Authentication: email OTP sign-up (anti-DDoS), PBKDF2 hashing, bearer tokens, API keys |
+| `server/kanban_api.py` | Business logic for tasks, subtasks, attachments, comments, and event broadcast |
+| `server/app.py` | Modular REST API HTTP server |
+| `mcp_server.py` | PostgreSQL-backed MCP (Model Context Protocol) server for AI coding agents |
+| `.env` / `.env.example` | Database, email and Beacon configuration |
+
+---
+
+## Setup and running
+
+### 0. Requirements
+Python 3.9+ with two modules: `psycopg2` (PostgreSQL) and `cryptography` (encrypts saved GitHub tokens).
+```bash
+sudo apt install python3-psycopg2 python3-cryptography
+# or: pip install psycopg2-binary cryptography
+```
+`run.py` checks these on start and exits with the install command if one is missing.
+
+### 1. Configure the database and Beacon
+Make sure `.env` is set (see `.env.example`):
+```ini
+DB_HOST=your-db-host
+DB_PORT=5432
+DB_USER=kanban
+DB_PASS=your_password
+DB_NAME=kanban
+
+BEACON_WS_URL=ws://your-beacon-host:9001
+BEACON_FRAMES_URL=http://your-beacon-host:9002
+BEACON_FRAMES_INTERNAL_KEY=your_beacon_key
+BEACON_APP_NAME=kanban
+
+# Required: python3 -c 'import secrets;print(secrets.token_hex(32))'
+JWT_SECRET=
+```
+
+### 2. Run database migrations
+Migrations run automatically when the server starts, or you can run them by hand:
+```bash
+python3 server/migrate.py
+```
+
+### 3. Start the Kanban server
+```bash
+python3 run.py
+# Open http://localhost:8000 in your browser
+```
+
+When signed out, `/` shows a landing page; the **Sign in** / **Sign up** buttons open the login form. The default theme is dark; the sun/moon button in the sidebar switches to light (saved in the browser).
+
+Default development account:
+- **Username / email**: `ocean` or `ocean@local`
+- **Password**: `ocean`
+
+---
+
+## Connecting MCP to an AI assistant
+
+Quick test of the MCP tools over stdio:
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"flowboard_list_boards","arguments":{}}}' \
+  | python3 mcp_server.py
+```
+Available tools:
+- `flowboard_list_boards`
+- `flowboard_create_board`
+- `flowboard_delete_board`
+- `flowboard_list_columns`
+- `flowboard_add_column`
+- `flowboard_list_cards`
+- `flowboard_add_card`
+- `flowboard_update_card`
+- `flowboard_move_card`
+- `flowboard_delete_card`

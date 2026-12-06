@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vscode/
+.env
+.github
+
+__pycache__/
+*.pyc
+
+# AI worker config (contains API keys)
+worker.toml
+worker/worker.toml
