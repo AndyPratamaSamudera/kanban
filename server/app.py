@@ -156,6 +156,11 @@ class KanbanHandler(BaseHTTPRequestHandler):
 
         with open(path, "rb") as f:
             data = f.read()
+        if safe == "index.html":
+            # Version the assets by file time so browsers and CDNs fetch the new app.js/styles.css after a deploy
+            for asset in ("app.js", "styles.css"):
+                version = int(os.path.getmtime(os.path.join(BASE_DIR, asset)))
+                data = data.replace(f'"{asset}"'.encode(), f'"{asset}?v={version}"'.encode())
 
         self.send_response(200)
         self.send_header("Content-Type", content_type)
