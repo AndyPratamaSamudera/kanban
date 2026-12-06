@@ -564,7 +564,7 @@ function cardHTML(c) {
   const imageAtt = attachments.find(a => (a.mime_type && a.mime_type.startsWith('image/')) || (a.storage_type === 'EXTERNAL_URL' && /\.(png|jpe?g|webp|gif)/i.test(a.url_or_key)));
   let thumbSrc = '';
   if (imageAtt) {
-    thumbSrc = imageAtt.storage_type === 'EXTERNAL_URL' ? imageAtt.url_or_key : `/api/attachments/${imageAtt.id}/file`;
+    thumbSrc = imageAtt.storage_type === 'EXTERNAL_URL' ? imageAtt.url_or_key : imageAtt.file_url;
   }
   const priority = c.priority || 'MEDIUM';
   const aiStatus = (c.ai_status && c.ai_status !== 'IDLE') ? c.ai_status : null;
@@ -764,7 +764,7 @@ async function openCardModal(cardId) {
               <div class="carousel-stage">
                 ${fileAttachments.length > 1 ? '<button class="carousel-nav prev" id="carousel-prev" title="Previous (←)">‹</button>' : ''}
                 <div class="carousel-slide-view">
-                  <img class="carousel-main-img" id="carousel-main-img" src="/api/attachments/${fileAttachments[0].id}/file" alt="${esc(fileAttachments[0].name)}" title="Click to view full image">
+                  <img class="carousel-main-img" id="carousel-main-img" src="${esc(fileAttachments[0].file_url)}" alt="${esc(fileAttachments[0].name)}" title="Click to view full image">
                   <div class="carousel-overlay-actions">
                     <div class="carousel-meta-badge">
                       <strong id="carousel-counter">1 / ${fileAttachments.length}</strong>
@@ -781,7 +781,7 @@ async function openCardModal(cardId) {
               ${fileAttachments.length > 1 ? `
                 <div class="carousel-thumbs" id="carousel-thumbs">
                   ${fileAttachments.map((a, idx) => `
-                    <img class="carousel-thumb ${idx === 0 ? 'active' : ''}" data-slide-idx="${idx}" src="/api/attachments/${a.id}/file" title="${esc(a.name)}">
+                    <img class="carousel-thumb ${idx === 0 ? 'active' : ''}" data-slide-idx="${idx}" src="${esc(a.file_url)}" title="${esc(a.name)}">
                   `).join('')}
                 </div>
               ` : ''}
@@ -1059,7 +1059,7 @@ async function openCardModal(cardId) {
       if (idx >= fileAttachments.length) idx = 0;
       activeSlide = idx;
       const att = fileAttachments[activeSlide];
-      const src = `/api/attachments/${att.id}/file`;
+      const src = att.file_url;
       if (mainImg) {
         mainImg.style.opacity = '0.3';
         mainImg.src = src;
@@ -1094,7 +1094,7 @@ async function openCardModal(cardId) {
       zoomBtn.onclick = e => {
         e.stopPropagation();
         const att = fileAttachments[activeSlide];
-        if (att) window.open(`/api/attachments/${att.id}/file`, '_blank');
+        if (att) window.open(att.file_url, '_blank');
       };
     }
     thumbs.forEach(th => {

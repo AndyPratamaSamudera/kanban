@@ -27,11 +27,8 @@ def get_mcp_user():
         )
         if user:
             return user
-    # Fallback to default user (ocean)
-    user = query("SELECT id, name, email FROM users ORDER BY id ASC LIMIT 1;", one=True)
-    if not user:
-        raise RuntimeError("No user found in database.")
-    return user
+        raise RuntimeError("KANBAN_API_KEY does not match any user.")
+    raise RuntimeError("Set KANBAN_API_KEY to your API key (shown in the profile area at the bottom of the sidebar).")
 
 
 # ---------------------------------------------------------------------------

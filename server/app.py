@@ -24,13 +24,8 @@ from server.auth_api import (
     handle_resend_otp,
     handle_verify,
 )
-from server import agent_api, github_oauth
-from server.beacon import (
-    BEACON_APP_NAME,
-    BEACON_WS_URL,
-    get_attachment_bytes,
-    upload_attachment,
-)
+from server import agent_api, github_oauth, storage
+from server.beacon import BEACON_APP_NAME, BEACON_WS_URL
 from server.db import execute, init_pool, query
 from server.kanban_api import ApiError as KanbanApiError
 from server.kanban_api import (
@@ -74,6 +69,8 @@ def parse_multipart(handler):
     if not content_type.startswith("multipart/form-data"):
         raise ApiError(400, "Content-Type must be multipart/form-data")
     length = int(handler.headers.get("Content-Length") or 0)
+    if length > storage.MAX_UPLOAD_BYTES + 64 * 1024:
+        raise ApiError(413, f"File is larger than {storage.MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     handler._body_consumed = True
     raw_body = handler.rfile.read(length)
 
@@ -246,6 +243,33 @@ class KanbanHandler(BaseHTTPRequestHandler):
                 location = "/?github=error"
             return self.send_redirect(location)
 
+        # Attachment file: GET /api/attachments/<id>/file?exp&sig (public, signed URL: <img> sends no token)
+        if section == "attachments" and len(parts) == 3 and parts[2] == "file" and method == "GET":
+            att_id = int(parts[1])
+            qs = urllib.parse.parse_qs(query_str)
+            if not storage.verify(att_id, (qs.get("exp") or [""])[0], (qs.get("sig") or [""])[0]):
+                raise ApiError(403, "Link expired or invalid. Reload the page")
+            att = query("SELECT * FROM attachments WHERE id = %s;", (att_id,), one=True)
+            if not att:
+                raise ApiError(404, "Attachment not found")
+            if att["storage_type"] == "EXTERNAL_URL":
+                return self.send_redirect(att["url_or_key"])
+            file_bytes, mime = storage.read(att)
+            inline = mime.startswith("image/") or mime == "application/pdf"
+            disposition = "inline" if inline else "attachment"
+            ascii_name = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in att["name"])
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(file_bytes)))
+            self.send_header("Content-Disposition", f'{disposition}; filename="{ascii_name}"')
+            self.send_header("Cache-Control", "private, max-age=3600")
+            # Uploaded files are untrusted: never let the browser run them as a page of this site
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+            self.end_headers()
+            self.wfile.write(file_bytes)
+            return
+
         # 3. Authenticated routes
         user = get_authenticated_user(self.headers.get("Authorization", ""))
         if user.get("scope") == "worker" and not (
@@ -337,24 +361,24 @@ class KanbanHandler(BaseHTTPRequestHandler):
                             raise ApiError(400, "Field 'file' is required")
                         file_item = files["file"]
                         filename = file_item["filename"] or "upload.png"
-                        file_data = file_item["data"]
-                        mime_type = file_item["content_type"] or "image/png"
-                        unique_filename = f"{task_id}_{uuid.uuid4().hex[:8]}_{filename}"
+                        file_data = file_item["data"] or b""
+                        mime_type = file_item["content_type"] or "application/octet-stream"
+                        get_task_detail(user, task_id)  # 404 before storing anything if the card isn't ours
 
-                        # Upload to Beacon Frames API
-                        upload_ok = upload_attachment(unique_filename, file_data, mime_type)
-                        if not upload_ok:
-                            raise ApiError(500, "Could not upload the file to Beacon Frames")
-
-                        rec = add_attachment_record(
-                            user=user,
-                            task_id=task_id,
-                            name=filename,
-                            storage_type="BEACON_FRAMES",
-                            url_or_key=unique_filename,
-                            mime_type=mime_type,
-                            file_size=len(file_data),
-                        )
+                        storage_type, key = storage.save(task_id, filename, file_data, mime_type)
+                        try:
+                            rec = add_attachment_record(
+                                user=user,
+                                task_id=task_id,
+                                name=filename,
+                                storage_type=storage_type,
+                                url_or_key=key,
+                                mime_type=mime_type,
+                                file_size=len(file_data),
+                            )
+                        except Exception:
+                            storage.delete({"storage_type": storage_type, "url_or_key": key})
+                            raise
                         return self.send_json(201, {"attachment": rec})
                     else:
                         # JSON payload for external URL
@@ -381,29 +405,20 @@ class KanbanHandler(BaseHTTPRequestHandler):
             if method == "DELETE":
                 return self.send_json(200, delete_subtask(user, subtask_id))
 
-        # Attachments file proxy: GET /api/attachments/<id>/file
-        if section == "attachments" and len(parts) >= 2:
-            att_id = int(parts[1])
-            if len(parts) == 3 and parts[2] == "file" and method == "GET":
-                att = query("SELECT * FROM attachments WHERE id = %s;", (att_id,), one=True)
-                if not att:
-                    raise ApiError(404, "Attachment not found")
-                if att["storage_type"] == "EXTERNAL_URL":
-                    self.send_response(302)
-                    self.send_header("Location", att["url_or_key"])
-                    self.end_headers()
-                    return
-                # Beacon Frames
-                file_bytes, mime = get_attachment_bytes(att["url_or_key"])
-                self.send_response(200)
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(len(file_bytes)))
-                self.end_headers()
-                self.wfile.write(file_bytes)
-                return
-            if method == "DELETE":
-                execute("DELETE FROM attachments WHERE id = %s;", (att_id,))
-                return self.send_json(200, {"message": "Attachment deleted"})
+        # Attachments: DELETE /api/attachments/<id> (row + stored file)
+        if section == "attachments" and len(parts) == 2 and method == "DELETE":
+            ws = get_user_workspace(user["id"])
+            att = query(
+                """SELECT a.* FROM attachments a JOIN tasks t ON t.id = a.task_id
+                   WHERE a.id = %s AND t.workspace_id = %s;""",
+                (int(parts[1]), ws["id"]),
+                one=True,
+            )
+            if not att:
+                raise ApiError(404, "Attachment not found")
+            execute("DELETE FROM attachments WHERE id = %s;", (att["id"],))
+            storage.delete(att)
+            return self.send_json(200, {"message": "Attachment deleted"})
 
         # Boards & Columns API
         if section == "boards":

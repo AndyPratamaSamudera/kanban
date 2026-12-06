@@ -139,6 +139,13 @@ BEACON_APP_NAME=kanban
 JWT_SECRET=
 ```
 
+### Attachment storage
+Set `STORAGE_DIR` in `.env` (e.g. `/home/user/storage/kanban`) to keep uploaded files on disk, one folder
+per card. The folder is created on the first upload; the user running Kanban must be able to write there.
+Deleting an attachment or a card removes its files too. Without `STORAGE_DIR`, files go to Beacon Frames
+(old behaviour; files there are not removed). Files are served through short-lived signed URLs, so a
+link copied out of the app stops working after about 12 hours.
+
 ### 2. Run database migrations
 Migrations run automatically when the server starts, or you can run them by hand:
 ```bash
@@ -153,16 +160,18 @@ python3 run.py
 
 When signed out, `/` shows a landing page; the **Sign in** / **Sign up** buttons open the login form. The default theme is dark; the sun/moon button in the sidebar switches to light (saved in the browser).
 
-Default development account:
-- **Username / email**: `ocean` or `ocean@local`
-- **Password**: `ocean`
+There is no default account: sign up from the landing page (the verification code is sent by email).
 
 ---
 
 ## Connecting MCP to an AI assistant
 
+`mcp_server.py` acts as the user whose API key is in `KANBAN_API_KEY` (create it in the profile area at
+the bottom of the sidebar). It refuses to start without one.
+
 Quick test of the MCP tools over stdio:
 ```bash
+export KANBAN_API_KEY=your_api_key
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \

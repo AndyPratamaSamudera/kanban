@@ -137,12 +137,3 @@ SELECT id, name, email, image, otp_expires_at, otp_attempts, created_at
 FROM user_registrations
 WHERE is_verified = 0
   AND otp_expires_at > CURRENT_TIMESTAMP;
-
--- ============================================================================
--- 6) Seed: first admin user.
---    Default password: "ocean" — CHANGE it after the first login.
---    The bcrypt hash below = bcrypt("ocean") cost 10.
--- ============================================================================
-INSERT INTO users (name, email, password_hash, email_verified_at)
-VALUES ('ocean', 'ocean@local', '$2b$10$CwTycUXWue0Thq9StjUM0uJ8DGw5nMhFv8gKmfyF9Jx0R6B8XHm2W', NOW())
-ON DUPLICATE KEY UPDATE name = VALUES(name);

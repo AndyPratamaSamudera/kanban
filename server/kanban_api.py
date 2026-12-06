@@ -5,7 +5,7 @@ Kanban business logic & API handlers for PostgreSQL.
 Provides:
 - Jira-style task management (task keys, priorities, acceptance criteria)
 - Granular, transactional operations (no destructive drops!)
-- Subtasks, comments, labels, attachments (Beacon Frames API)
+- Subtasks, comments, labels, attachments (local disk or Beacon Frames, see storage.py)
 - Real-time broadcasts via Beacon WebSocket relay
 """
 
@@ -14,7 +14,8 @@ import os
 import uuid
 from datetime import datetime, timezone
 
-from server.beacon import broadcast_event, upload_attachment, get_attachment_bytes
+from server import storage
+from server.beacon import broadcast_event
 from server.db import execute, get_conn, query, transaction
 
 
@@ -150,7 +151,7 @@ def get_board_full(board_id, workspace_id):
                 (task_ids,),
             )
             for a in att_rows:
-                attachments_by_task[a["task_id"]].append(a)
+                attachments_by_task[a["task_id"]].append(storage.with_url(a))
 
         # Bulk fetch labels
         labels_by_task = {tid: [] for tid in task_ids}
@@ -415,10 +416,13 @@ def get_task_detail(user, task_id):
         "SELECT id, title, is_completed, position FROM subtasks WHERE task_id = %s ORDER BY position ASC;",
         (task_id,),
     )
-    task["attachments"] = query(
-        "SELECT id, name, storage_type, url_or_key, mime_type, file_size, position, created_at FROM attachments WHERE task_id = %s ORDER BY position ASC;",
-        (task_id,),
-    )
+    task["attachments"] = [
+        storage.with_url(a)
+        for a in query(
+            "SELECT id, name, storage_type, url_or_key, mime_type, file_size, position, created_at FROM attachments WHERE task_id = %s ORDER BY position ASC;",
+            (task_id,),
+        )
+    ]
     task["comments"] = query(
         """SELECT c.id, c.content, c.author_type, c.created_at, u.name AS user_name, u.image AS user_image
            FROM comments c
@@ -529,7 +533,11 @@ def delete_task(user, task_id):
     if not task:
         raise ApiError(404, "Task not found")
 
-    execute("DELETE FROM tasks WHERE id = %s;", (task_id,))
+    attachments = query("SELECT id, storage_type, url_or_key FROM attachments WHERE task_id = %s;", (task_id,))
+    execute("DELETE FROM tasks WHERE id = %s;", (task_id,))  # attachment rows go with it (ON DELETE CASCADE)
+    for att in attachments:
+        storage.delete(att)
+    storage.delete_task_folder(task_id)
 
     broadcast_event(
         room_id=f"board_{task['board_id']}",
@@ -619,4 +627,4 @@ def add_attachment_record(user, task_id, name, storage_type, url_or_key, mime_ty
         one=True,
         commit=True,
     )["id"]
-    return query("SELECT * FROM attachments WHERE id = %s;", (att_id,), one=True)
+    return storage.with_url(query("SELECT * FROM attachments WHERE id = %s;", (att_id,), one=True))
