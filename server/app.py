@@ -45,6 +45,7 @@ from server.kanban_api import (
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = int(os.environ.get("PORT", "8000"))
+PUBLIC_FILES = {"index.html", "app.js", "styles.css"}
 
 
 def parse_json_body(handler):
@@ -133,9 +134,10 @@ class KanbanHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def send_static(self, filename):
+        # Only the web app's own files. Everything else in BASE_DIR (.env, .git, server code) stays private.
         safe = os.path.normpath(filename).lstrip("/")
-        if safe.startswith(".."):
-            return self.send_json(403, {"error": "Forbidden"})
+        if safe not in PUBLIC_FILES:
+            return self.send_json(404, {"error": "File not found"})
         path = os.path.join(BASE_DIR, safe)
         if not os.path.isfile(path):
             return self.send_json(404, {"error": "File not found"})
