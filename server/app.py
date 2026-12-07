@@ -24,7 +24,7 @@ from server.auth_api import (
     handle_resend_otp,
     handle_verify,
 )
-from server import agent_api, github_oauth, storage
+from server import agent_api, fleet_api, github_oauth, storage
 from server.beacon import BEACON_APP_NAME, BEACON_WS_URL
 from server.db import execute, init_pool, query
 from server.kanban_api import ApiError as KanbanApiError
@@ -277,12 +277,25 @@ class KanbanHandler(BaseHTTPRequestHandler):
             self.wfile.write(file_bytes)
             return
 
+        # Fleet hub trades a sign-in code (authenticated by FLEET_HUB_SECRET, not a user)
+        if section == "fleet" and len(parts) == 2 and parts[1] == "exchange" and method == "POST":
+            return self.send_json(200, fleet_api.exchange(self.headers.get("Authorization", ""), parse_json_body(self)))
+
         # 3. Authenticated routes
         user = get_authenticated_user(self.headers.get("Authorization", ""))
         if user.get("scope") == "worker" and not (
-            section == "agent" and len(parts) > 1 and parts[1] in ("claim", "runs", "projects", "answers")
+            section == "agent" and len(parts) > 1 and parts[1] in ("claim", "runs", "projects", "answers", "whoami")
         ):
-            raise ApiError(403, "Worker tokens can only call worker endpoints (/api/agent/claim, /api/agent/runs/*, /api/agent/projects, /api/agent/answers)")
+            raise ApiError(403, "Worker tokens can only call worker endpoints (/api/agent/claim, /api/agent/runs/*, /api/agent/projects, /api/agent/answers, /api/agent/whoami)")
+
+        # Fleet link: GET /api/fleet, POST /api/fleet/codes, DELETE /api/fleet
+        if section == "fleet":
+            if len(parts) == 1 and method == "GET":
+                return self.send_json(200, fleet_api.status(user))
+            if len(parts) == 2 and parts[1] == "codes" and method == "POST":
+                return self.send_json(200, fleet_api.create_code(user, parse_json_body(self)))
+            if len(parts) == 1 and method == "DELETE":
+                return self.send_json(200, fleet_api.disconnect(user))
 
         if section == "auth":
             action = parts[1] if len(parts) > 1 else ""
@@ -496,6 +509,9 @@ class KanbanHandler(BaseHTTPRequestHandler):
                     return self.send_json(201, agent_api.create_worker_token(user, parse_json_body(self)))
                 if len(parts) == 3 and method == "DELETE":
                     return self.send_json(200, agent_api.revoke_worker_token(user, int(parts[2])))
+            # GET /api/agent/whoami: the account behind a worker token (for Fleet)
+            if len(parts) == 2 and parts[1] == "whoami" and method == "GET" and user.get("scope") == "worker":
+                return self.send_json(200, fleet_api.whoami(user))
             # GET /api/agent/workers
             if len(parts) == 2 and parts[1] == "workers" and method == "GET":
                 return self.send_json(200, agent_api.list_workers(user))

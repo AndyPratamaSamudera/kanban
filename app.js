@@ -101,6 +101,46 @@ async function init() {
   }
   render();
   handleGithubOauthReturn();
+  resumeFleetAuthorize();
+}
+
+/* ---------- "Sign in with Kanban" for the Fleet hub ---------- */
+// Fleet sends the browser to /?fleet_authorize=1&state=..&redirect_uri=..; the
+// request waits in sessionStorage while the user signs in, then asks for consent.
+const FLEET_AUTH_KEY = 'kanban:fleetAuthorize';
+function captureFleetAuthorize() {
+  const params = new URLSearchParams(location.search);
+  if (!params.get('fleet_authorize')) return;
+  const req = { state: params.get('state') || '', redirect_uri: params.get('redirect_uri') || '' };
+  ['fleet_authorize', 'state', 'redirect_uri'].forEach(k => params.delete(k));
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
+  try { sessionStorage.setItem(FLEET_AUTH_KEY, JSON.stringify(req)); } catch (e) {}
+}
+captureFleetAuthorize();
+
+function resumeFleetAuthorize() {
+  if (!(SERVER_MODE && getToken())) return;
+  let req = null;
+  try { req = JSON.parse(sessionStorage.getItem(FLEET_AUTH_KEY) || 'null'); sessionStorage.removeItem(FLEET_AUTH_KEY); } catch (e) {}
+  if (!req || !req.redirect_uri) return;
+  let host = req.redirect_uri;
+  try { host = new URL(req.redirect_uri).host; } catch (e) {}
+  const u = getUser() || {};
+  const p = openOverlay(`
+    <h3>Sign in to Fleet?</h3>
+    <p class="overlay-msg">Fleet at <strong>${esc(host)}</strong> wants to sign you in as <strong>${esc(u.name || u.email || 'you')}</strong> and work on the cards of your own board, on your own servers.</p>
+    <p class="overlay-msg">It cannot see other accounts' boards, and other accounts cannot see yours.</p>
+    <div class="overlay-actions">
+      <button class="ghost" data-x="no">Cancel</button>
+      <button class="primary" data-x="yes">Allow</button>
+    </div>`);
+  p.querySelector('[data-x="no"]').onclick = closeOverlay;
+  p.querySelector('[data-x="yes"]').onclick = async () => {
+    try {
+      const { redirect } = await api('/api/fleet/codes', { method: 'POST', body: JSON.stringify(req) });
+      location.href = redirect;
+    } catch (e) { closeOverlay(); showToast(e.message); }
+  };
 }
 
 // After "Login with GitHub", the server redirects to /?github=<result>
@@ -309,6 +349,7 @@ async function doLogin() {
     const remote = await fetchState();
     state = remote || seed();
     render();
+    resumeFleetAuthorize();
   } catch (e) { authError(e.message); }
   authBusy(document.getElementById('login-submit'), false);
 }
@@ -339,6 +380,7 @@ async function doVerify(email) {
     const remote = await fetchState();
     state = remote || seed();
     render();
+    resumeFleetAuthorize();
   } catch (e) { authError(e.message); }
   authBusy(document.getElementById('otp-verify'), false);
 }
@@ -1664,9 +1706,9 @@ async function openAiSettings() {
   if (!(SERVER_MODE && getToken())) { showToast('Only available in server mode'); return; }
   aiPanelTaskId = null;
   const b = board();
-  let workers = [], gh = { configured: false, connected: false };
+  let workers = [], gh = { configured: false, connected: false }, fleet = { configured: false };
   try {
-    [{ workers }, gh] = await Promise.all([api('/api/agent/workers'), api('/api/github/account')]);
+    [{ workers }, gh, fleet] = await Promise.all([api('/api/agent/workers'), api('/api/github/account'), api('/api/fleet')]);
   } catch (e) { showToast(e.message); return; }
   const online = workers.filter(w => w.online).length;
 
@@ -1694,6 +1736,17 @@ async function openAiSettings() {
              <button class="gh-login" id="gh-connect">Login with GitHub</button>`
           : `<p class="settings-p">GitHub sign-in is not set up. Set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code> in <code>.env</code>, then restart the server.</p>`}
       </section>
+
+      ${fleet.configured ? `
+      <section>
+        <h4 class="settings-h">Fleet${fleet.connected ? ' <span class="settings-h-sub">connected</span>' : ''}</h4>
+        <p class="settings-p">Fleet runs the AI on your own servers with your own AI keys. Your account has its own space there; nobody else's servers or keys are used.</p>
+        <div class="inline-form">
+          <button class="ghost small" id="fleet-open" data-url="${esc(fleet.url)}/login">${fleet.connected ? 'Open Fleet' : 'Connect to Fleet'}</button>
+          ${fleet.connected ? '<button class="ghost small" id="fleet-disconnect">Disconnect</button>' : ''}
+        </div>
+        ${fleet.connected && fleet.last_used_at ? `<p class="field-hint">Last active ${esc(fmtTime(fleet.last_used_at))}</p>` : ''}
+      </section>` : ''}
 
       <section>
         <h4 class="settings-h">Columns that start the AI${b ? ` <span class="settings-h-sub">${esc(b.name)}</span>` : ''}</h4>
@@ -1738,6 +1791,14 @@ async function openAiSettings() {
   loadWorkerTokens(p);
 
   p.querySelector('[data-x="close"]').onclick = closeOverlay;
+  const fleetOpen = p.querySelector('#fleet-open');
+  if (fleetOpen) fleetOpen.onclick = () => window.open(fleetOpen.dataset.url, '_blank', 'noopener');
+  const fleetOff = p.querySelector('#fleet-disconnect');
+  if (fleetOff) fleetOff.onclick = async () => {
+    if (!confirm('Disconnect Fleet? It stops working on your cards until you connect again.')) return;
+    try { await api('/api/fleet', { method: 'DELETE' }); showToast('Fleet disconnected'); openAiSettings(); }
+    catch (e) { showToast(e.message); }
+  };
   const ghConnect = p.querySelector('#gh-connect');
   if (ghConnect) ghConnect.onclick = async () => {
     try {

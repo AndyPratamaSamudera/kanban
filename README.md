@@ -69,10 +69,18 @@ See [`worker/README.md`](worker/README.md) for worker setup and provider configu
   rolled back to the old version, and the card stays in Code Review (**Deploy failed**).
 - The older worker (`worker/worker.py`) only takes code runs. Fleet sends `kinds: ["code","plan"]` when claiming.
 
+### Fleet: sign in with Kanban
+
+Set `FLEET_URL` (the Fleet hub's address) and `FLEET_HUB_SECRET` (the same value as in the hub's
+`fleet.env`) in `.env`. **GitHub & AI** then shows a **Fleet** section: *Connect to Fleet* opens the
+hub, Kanban asks you to allow it, and the hub gets a worker token for **your board only**. Every
+account is its own Fleet tenant with its own servers; boards and servers are never shared or merged.
+*Disconnect* revokes the token.
+
 ### Worker tokens
 
 Sidebar → **GitHub & AI** → **Worker tokens** → *Create token*. A `kwt_…` token can only call the worker protocol
-(`/api/agent/claim`, `/api/agent/runs/*`, `/api/agent/projects`, `/api/agent/answers`); it cannot read or change boards. Use it for
+(`/api/agent/claim`, `/api/agent/runs/*`, `/api/agent/projects`, `/api/agent/answers`, `/api/agent/whoami`); it cannot read or change boards. Use it for
 `worker/worker.py` or [Fleet](../fleet) instead of a user API key. Tokens can be revoked at any time.
 
 More worker endpoints: `POST /api/agent/runs/<id>/ask` (`question`, `summary`), `/comment` (`content`),
