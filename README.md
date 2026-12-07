@@ -19,7 +19,7 @@ Inspired by the Jira workflow, but light, fast and out of the way.
   - AI work status (`🤖 IDLE`, `RUNNING`, `PR_CREATED`).
 - **Full task detail modal**:
   - Title and description.
-  - Acceptance criteria for the team and the AI agent.
+  - Acceptance criteria for you and the AI agent.
   - Interactive subtasks with inline checkboxes.
   - Attachment gallery: public image URLs and local uploads straight to **Beacon Frames Storage**.
   - Comment thread and live activity log.
@@ -160,7 +160,7 @@ python3 run.py
 
 When signed out, `/` shows a landing page; the **Sign in** / **Sign up** buttons open the login form. The default theme is dark; the sun/moon button in the sidebar switches to light (saved in the browser).
 
-There is no default account: sign up from the landing page (the verification code is sent by email). Kanban has one owner: once that first account exists, sign-up closes and only **Sign in** is shown. Set `ALLOW_SIGNUP=true` in `.env` to let more people create accounts.
+There is no default account: sign up from the landing page (the verification code is sent by email). Anyone can sign up with a valid email. Each account gets its own private board: there are no teams or invites, and separate accounts (even of the same person) are never merged into one board.
 
 ---
 

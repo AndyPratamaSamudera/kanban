@@ -18,7 +18,6 @@ from server.auth_api import (
     ApiError,
     get_authenticated_user,
     handle_api_key,
-    handle_auth_config,
     handle_login,
     handle_logout,
     handle_register,
@@ -221,8 +220,6 @@ class KanbanHandler(BaseHTTPRequestHandler):
         # 1. Public Auth
         if section == "auth":
             action = parts[1] if len(parts) > 1 else ""
-            if method == "GET" and action == "config":
-                return self.send_json(200, handle_auth_config())
             if method == "POST" and action == "register":
                 body = parse_json_body(self)
                 return self.send_json(200, handle_register(body, self.client_address[0]))

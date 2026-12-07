@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from server.db import execute, query
+from server.db import execute, query, transaction
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,10 +53,6 @@ NAME_RE = re.compile(r"^.{2,60}$")
 PASSWORD_MIN = 6
 PBKDF2_ITERATIONS = 120_000
 MAX_REGISTRATIONS_PER_IP = 10
-
-# Kanban is single-owner: sign-up is open only until the first account exists.
-# Set ALLOW_SIGNUP=true to let more people create accounts.
-ALLOW_SIGNUP = os.environ.get("ALLOW_SIGNUP", "").strip().lower() in ("1", "true", "yes")
 
 
 class ApiError(Exception):
@@ -216,23 +212,7 @@ def check_unique_name_email(name, email, pending_email=None):
         raise ApiError(409, "A registration is already pending for this email")
 
 
-def signup_open() -> bool:
-    if ALLOW_SIGNUP:
-        return True
-    return query("SELECT 1 FROM users LIMIT 1;", one=True) is None
-
-
-def require_signup_open():
-    if not signup_open():
-        raise ApiError(403, "Sign-up is closed. This Kanban has an owner already.")
-
-
-def handle_auth_config():
-    return {"signup": signup_open()}
-
-
 def handle_register(body, client_ip):
-    require_signup_open()
     name = str(body.get("name", "")).strip()
     email = str(body.get("email", "")).strip().lower()
     password = str(body.get("password", ""))
@@ -280,7 +260,6 @@ def handle_register(body, client_ip):
 
 
 def handle_resend_otp(body):
-    require_signup_open()
     email = str(body.get("email", "")).strip().lower()
     if not EMAIL_RE.match(email):
         raise ApiError(400, "Invalid email format")
@@ -317,7 +296,6 @@ def handle_resend_otp(body):
 
 
 def handle_verify(body):
-    require_signup_open()
     email = str(body.get("email", "")).strip().lower()
     code = str(body.get("otp", "")).strip()
 
@@ -345,55 +323,6 @@ def handle_verify(body):
     token = gen_token()
     exp = datetime.now(timezone.utc) + timedelta(days=30)
 
-    user_row = query(
-        """INSERT INTO users (name, email, password_hash, image, email_verified_at, access_token, access_token_expires_at)
-           VALUES (%s, %s, %s, %s, NOW(), %s, %s)
-           RETURNING id, name, email, image, api_key;""",
-        (reg["name"], reg["email"], reg["password_hash"], reg["image"], token, exp),
-        one=True,
-        commit=True,
-    )
-    user_id = user_row["id"]
-
-    execute(
-        "UPDATE user_registrations SET is_verified = TRUE, otp_attempts = 0 WHERE id = %s;",
-        (reg["id"],),
-    )
-
-    # Initialize Workspace, Project, Board, and Columns for the new user
-    ws_row = query(
-        """INSERT INTO workspaces (name, slug, owner_id)
-           VALUES (%s, %s, %s) RETURNING id;""",
-        (f"{reg['name']}'s Workspace", f"ws-{user_id}", user_id),
-        one=True,
-        commit=True,
-    )
-    ws_id = ws_row["id"]
-
-    execute(
-        """INSERT INTO workspace_members (workspace_id, user_id, role)
-           VALUES (%s, %s, 'owner');""",
-        (ws_id, user_id),
-    )
-
-    proj_row = query(
-        """INSERT INTO projects (workspace_id, name, key, description)
-           VALUES (%s, 'My Project', 'KAN', 'Default Project') RETURNING id;""",
-        (ws_id,),
-        one=True,
-        commit=True,
-    )
-    proj_id = proj_row["id"]
-
-    board_row = query(
-        """INSERT INTO boards (workspace_id, project_id, name, position)
-           VALUES (%s, %s, 'Main Board', 0) RETURNING id;""",
-        (ws_id, proj_id),
-        one=True,
-        commit=True,
-    )
-    board_id = board_row["id"]
-
     cols = [
         ("Backlog", "backlog"),
         ("To Do", "to_do"),
@@ -403,12 +332,55 @@ def handle_verify(body):
         ("Functional Test", "review"),
         ("Done", "done"),
     ]
-    for idx, (col_name, cat) in enumerate(cols):
-        execute(
-            """INSERT INTO board_columns (board_id, name, position, category)
-               VALUES (%s, %s, %s, %s);""",
-            (board_id, col_name, idx, cat),
+
+    # One transaction: a failure leaves no account without its own workspace and board.
+    # Every account gets a private workspace with itself as the only member: no invites,
+    # no teams, and accounts are never merged into one board.
+    with transaction() as cur:
+        cur.execute(
+            """INSERT INTO users (name, email, password_hash, image, email_verified_at, access_token, access_token_expires_at)
+               VALUES (%s, %s, %s, %s, NOW(), %s, %s)
+               RETURNING id, name, email, image, api_key;""",
+            (reg["name"], reg["email"], reg["password_hash"], reg["image"], token, exp),
         )
+        user_row = dict(cur.fetchone())
+        user_id = user_row["id"]
+
+        cur.execute(
+            "UPDATE user_registrations SET is_verified = TRUE, otp_attempts = 0 WHERE id = %s;",
+            (reg["id"],),
+        )
+
+        # Initialize the account's own Workspace, Project, Board, and Columns
+        cur.execute(
+            """INSERT INTO workspaces (name, slug, owner_id)
+               VALUES (%s, %s, %s) RETURNING id;""",
+            (f"{reg['name']}'s Workspace", f"ws-{user_id}", user_id),
+        )
+        ws_id = cur.fetchone()["id"]
+        cur.execute(
+            """INSERT INTO workspace_members (workspace_id, user_id, role)
+               VALUES (%s, %s, 'owner');""",
+            (ws_id, user_id),
+        )
+        cur.execute(
+            """INSERT INTO projects (workspace_id, name, key, description)
+               VALUES (%s, 'My Project', 'KAN', 'Default Project') RETURNING id;""",
+            (ws_id,),
+        )
+        proj_id = cur.fetchone()["id"]
+        cur.execute(
+            """INSERT INTO boards (workspace_id, project_id, name, position)
+               VALUES (%s, %s, 'Main Board', 0) RETURNING id;""",
+            (ws_id, proj_id),
+        )
+        board_id = cur.fetchone()["id"]
+        for idx, (col_name, cat) in enumerate(cols):
+            cur.execute(
+                """INSERT INTO board_columns (board_id, name, position, category)
+                   VALUES (%s, %s, %s, %s);""",
+                (board_id, col_name, idx, cat),
+            )
 
     return {"token": token, "user": user_row}
 

@@ -448,7 +448,7 @@ def get_task_detail(user, task_id):
 
 
 def update_task(user, task_id, body):
-    """Update task fields (title, desc, AC, priority, due_date, assignee, etc.)."""
+    """Update task fields (title, desc, AC, priority, due_date, etc.)."""
     ws = get_user_workspace(user["id"])
     task = query(
         "SELECT id, board_id FROM tasks WHERE id = %s AND workspace_id = %s;",
@@ -478,9 +478,6 @@ def update_task(user, task_id, body):
         due = body.get("due_date", body.get("due"))
         updates.append("due_date = %s")
         params.append(due if due else None)
-    if "assignee_id" in body:
-        updates.append("assignee_id = %s")
-        params.append(body["assignee_id"] if body["assignee_id"] else None)
     if "ai_status" in body:
         updates.append("ai_status = %s")
         params.append(body["ai_status"])
@@ -568,12 +565,28 @@ def add_subtask(user, task_id, title):
     return query("SELECT * FROM subtasks WHERE id = %s;", (st_id,), one=True)
 
 
+def _own_subtask(user, subtask_id):
+    """A subtask on a card in the user's own workspace; another account's is not found."""
+    ws = get_user_workspace(user["id"])
+    st = query(
+        """SELECT s.id FROM subtasks s JOIN tasks t ON t.id = s.task_id
+           WHERE s.id = %s AND t.workspace_id = %s;""",
+        (subtask_id, ws["id"]),
+        one=True,
+    )
+    if not st:
+        raise ApiError(404, "Subtask not found")
+    return st
+
+
 def toggle_subtask(user, subtask_id, is_completed):
+    _own_subtask(user, subtask_id)
     execute("UPDATE subtasks SET is_completed = %s, updated_at = NOW() WHERE id = %s;", (is_completed, subtask_id))
     return query("SELECT * FROM subtasks WHERE id = %s;", (subtask_id,), one=True)
 
 
 def delete_subtask(user, subtask_id):
+    _own_subtask(user, subtask_id)
     execute("DELETE FROM subtasks WHERE id = %s;", (subtask_id,))
     return {"message": "Subtask deleted"}
 
