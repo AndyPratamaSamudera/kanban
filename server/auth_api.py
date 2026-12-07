@@ -54,6 +54,10 @@ PASSWORD_MIN = 6
 PBKDF2_ITERATIONS = 120_000
 MAX_REGISTRATIONS_PER_IP = 10
 
+# Kanban is single-owner: sign-up is open only until the first account exists.
+# Set ALLOW_SIGNUP=true to let more people create accounts.
+ALLOW_SIGNUP = os.environ.get("ALLOW_SIGNUP", "").strip().lower() in ("1", "true", "yes")
+
 
 class ApiError(Exception):
     def __init__(self, status, message):
@@ -212,7 +216,23 @@ def check_unique_name_email(name, email, pending_email=None):
         raise ApiError(409, "A registration is already pending for this email")
 
 
+def signup_open() -> bool:
+    if ALLOW_SIGNUP:
+        return True
+    return query("SELECT 1 FROM users LIMIT 1;", one=True) is None
+
+
+def require_signup_open():
+    if not signup_open():
+        raise ApiError(403, "Sign-up is closed. This Kanban has an owner already.")
+
+
+def handle_auth_config():
+    return {"signup": signup_open()}
+
+
 def handle_register(body, client_ip):
+    require_signup_open()
     name = str(body.get("name", "")).strip()
     email = str(body.get("email", "")).strip().lower()
     password = str(body.get("password", ""))
@@ -260,6 +280,7 @@ def handle_register(body, client_ip):
 
 
 def handle_resend_otp(body):
+    require_signup_open()
     email = str(body.get("email", "")).strip().lower()
     if not EMAIL_RE.match(email):
         raise ApiError(400, "Invalid email format")
@@ -296,6 +317,7 @@ def handle_resend_otp(body):
 
 
 def handle_verify(body):
+    require_signup_open()
     email = str(body.get("email", "")).strip().lower()
     code = str(body.get("otp", "")).strip()
 

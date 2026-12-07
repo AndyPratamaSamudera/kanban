@@ -199,6 +199,32 @@ function setAppVisible(visible) {
   if (main) main.style.display = visible ? '' : 'none';
 }
 
+// Kanban is single-owner: once the owner's account exists the server closes sign-up.
+let signupOpen = true;
+let authConfigLoaded = null;
+function loadAuthConfig() {
+  if (!authConfigLoaded) {
+    authConfigLoaded = api('/api/auth/config')
+      .then(c => { signupOpen = !!c.signup; })
+      .catch(() => {})
+      .then(applySignupState);
+  }
+  return authConfigLoaded;
+}
+function applySignupState() {
+  document.querySelectorAll('[data-auth="register"]').forEach(b => { b.style.display = signupOpen ? '' : 'none'; });
+  if (signupOpen) return;
+  document.querySelectorAll('.lp-cta [data-auth="login"]').forEach(b => {
+    b.textContent = 'Sign in';
+    b.classList.replace('ghost', 'primary');
+  });
+  const lead = document.querySelector('.lp-final .lp-lead');
+  if (lead) lead.textContent = 'Sign in to open your board.';
+  const auth = document.getElementById('auth');
+  if (auth && !auth.hidden && auth.querySelector('#reg-submit, #otp-verify')) renderAuth('login');
+  document.querySelectorAll('#auth .auth-link[data-mode="register"]').forEach(a => a.remove());
+}
+
 function showLanding() {
   const landing = document.getElementById('landing');
   if (!landing) { showAuth(); return; }
@@ -206,6 +232,7 @@ function showLanding() {
   document.getElementById('auth').hidden = true;
   landing.hidden = false;
   landing.querySelectorAll('[data-auth]').forEach(b => b.onclick = () => showAuth(b.dataset.auth));
+  loadAuthConfig();
 }
 
 function showAuth(mode = 'login') {
@@ -216,6 +243,7 @@ function showAuth(mode = 'login') {
   el.hidden = false;
   setAppVisible(false);
   renderAuth(mode);
+  loadAuthConfig();
 }
 
 function hideAuth() {
@@ -230,6 +258,7 @@ function hideAuth() {
 function renderAuth(mode, ctx = {}) {
   const el = document.getElementById('auth');
   if (!el) return;
+  if (!signupOpen && (mode === 'register' || mode === 'register-sent')) mode = 'login';
   if (mode === 'register-sent') {
     el.innerHTML = `
       <div class="auth-card">
@@ -268,7 +297,7 @@ function renderAuth(mode, ctx = {}) {
         <input id="login-pass" class="auth-input" type="password" placeholder="Password" autocomplete="current-password" />
         <button id="login-submit" class="primary auth-btn">Sign in</button>
         <p class="auth-err" id="auth-err"></p>
-        <a href="#" class="auth-link" data-mode="register">No account yet? Sign up</a>
+        ${signupOpen ? '<a href="#" class="auth-link" data-mode="register">No account yet? Sign up</a>' : ''}
         <a href="#" class="auth-link" data-mode="forgot">Forgot password?</a>
       </div>`;
     el.querySelector('#login-submit').onclick = doLogin;

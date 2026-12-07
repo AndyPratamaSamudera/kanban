@@ -160,7 +160,7 @@ python3 run.py
 
 When signed out, `/` shows a landing page; the **Sign in** / **Sign up** buttons open the login form. The default theme is dark; the sun/moon button in the sidebar switches to light (saved in the browser).
 
-There is no default account: sign up from the landing page (the verification code is sent by email).
+There is no default account: sign up from the landing page (the verification code is sent by email). Kanban has one owner: once that first account exists, sign-up closes and only **Sign in** is shown. Set `ALLOW_SIGNUP=true` in `.env` to let more people create accounts.
 
 ---
 
