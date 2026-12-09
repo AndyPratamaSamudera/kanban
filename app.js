@@ -1774,7 +1774,9 @@ async function openAiSettings() {
               </div>
               <span class="ai-sub">${w.online ? esc(w.status) + (w.current_run_id && w.status === 'RUNNING' ? ' #' + w.current_run_id : '') : 'offline · ' + esc(fmtTime(w.last_seen_at))}</span>
             </div>`).join('')}</div>`
-          : '<p class="settings-p">No workers connected. Run <code>python worker/worker.py --config worker.toml</code> (see worker/README.md).</p>'}
+          : fleet.connected
+            ? `<p class="settings-p">Fleet is connected but hasn't picked up a card yet. It shows up here as <strong>fleet</strong> once it does. That needs at least one online server and one AI key on <a href="${esc(fleet.url)}/app" target="_blank" rel="noopener">your Fleet page</a>.</p>`
+            : `<p class="settings-p">No workers yet. ${fleet.configured ? 'Connect to Fleet above, or run' : 'Run'} <code>python worker/worker.py --config worker.toml</code> on a server of your own (see worker/README.md).</p>`}
       </section>
 
       <section>
