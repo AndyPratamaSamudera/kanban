@@ -424,7 +424,7 @@ def get_task_detail(user, task_id):
         )
     ]
     task["comments"] = query(
-        """SELECT c.id, c.content, c.author_type, c.created_at, u.name AS user_name, u.image AS user_image
+        """SELECT c.id, c.content, c.author_type, c.created_at, c.user_id, u.name AS user_name, u.image AS user_image
            FROM comments c
            LEFT JOIN users u ON u.id = c.user_id
            WHERE c.task_id = %s
@@ -615,7 +615,7 @@ def add_comment(user, task_id, content):
     except Exception as e:  # never fail the comment itself
         print(f"[agent] resume on comment failed for task {task_id}: {e}")
     return query(
-        """SELECT c.id, c.content, c.author_type, c.created_at, u.name AS user_name, u.image AS user_image
+        """SELECT c.id, c.content, c.author_type, c.created_at, c.user_id, u.name AS user_name, u.image AS user_image
            FROM comments c
            LEFT JOIN users u ON u.id = c.user_id
            WHERE c.id = %s;""",

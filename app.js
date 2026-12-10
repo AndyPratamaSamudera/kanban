@@ -12,6 +12,9 @@ let state = load() || seed();
 let search = '';
 let drag = null;
 let menuEl = null;
+// Card modal tab; kept while the same card re-renders (after a comment), reset for another card.
+let cardTab = 'details';
+let cardTabFor = null;
 
 const SERVER_MODE = location.protocol.startsWith('http');
 
@@ -576,15 +579,42 @@ function ico(name, size = 14) {
 const AI_LABEL = { QUEUED: 'Queued', RUNNING: 'AI working', FAILED: 'AI failed', NO_CHANGES: 'No changes', DONE: 'PR opened', SUCCEEDED: 'PR opened', PR_CREATED: 'PR opened', WAITING_USER: 'Waiting for answer', WAITING_QUOTA: 'Waiting for quota', ANSWERED: 'Answered', SUPERSEDED: 'Superseded', IDLE: 'Not started', PLANNED: 'Planned', BLOCKED: 'Waiting on other cards', MERGED: 'Merged', DEPLOYED: 'Deployed', DEPLOY_FAILED: 'Deploy failed' };
 const aiLabel = st => AI_LABEL[st] || st;
 
+// Turns http(s) links in already-escaped text into links (the PR link the AI posts).
+function linkify(html) {
+  return html.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+}
+
+// Comments as a chat: yours on the right, the AI and other people on the left.
+// A name shows when the author changes; a day line when the day changes.
 function commentsHtml(comments) {
-  return comments.map(cm => `
-    <div class="comment-item ${cm.author_type === 'AI' ? 'comment-ai' : ''}">
-      <div class="comment-header">
-        <span class="comment-author">${esc(cm.author_type === 'AI' ? 'AI Agent' : (cm.user_name || cm.author_type || 'User'))}</span>
-        <span>${new Date(cm.created_at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
+  if (!comments.length) return '<div class="chat-empty">No comments yet. Start one with <code>@ai</code> to instruct the AI.</div>';
+  const meId = String((getUser() || {}).id ?? '');
+  let prevAuthor = '', prevDay = '';
+  return comments.map(cm => {
+    const isAi = cm.author_type === 'AI';
+    const mine = !isAi && meId !== '' && String(cm.user_id ?? '') === meId;
+    const author = isAi ? 'ai' : `u${cm.user_id ?? cm.user_name ?? ''}`;
+    const at = new Date(cm.created_at);
+    const day = at.toDateString();
+    let out = '';
+    if (day !== prevDay) {
+      const label = day === new Date().toDateString() ? 'Today' : at.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+      out += `<div class="chat-day"><span>${esc(label)}</span></div>`;
+      prevAuthor = '';
+    }
+    const cont = author === prevAuthor; // same author again: tighter, no name
+    const showName = !mine && !cont;
+    prevAuthor = author; prevDay = day;
+    const name = isAi ? 'AI Agent' : (cm.user_name || 'User');
+    return out + `
+    <div class="chat-msg ${mine ? 'mine' : 'theirs'}${isAi ? ' ai' : ''}${cont ? ' cont' : ''}">
+      ${showName ? `<div class="chat-name">${esc(name)}</div>` : ''}
+      <div class="chat-bubble">
+        <div class="chat-text">${linkify(esc(cm.content))}</div>
+        <div class="chat-time">${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
       </div>
-      <div class="comment-body">${esc(cm.content)}</div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 // Live comments (AI questions, your answers) without reopening the card
@@ -596,6 +626,8 @@ async function refreshComments(payload) {
     const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 20;
     list.innerHTML = commentsHtml(comments || []);
     if (atBottom) list.scrollTop = list.scrollHeight;
+    const count = document.getElementById('cm-count');
+    if (count) count.textContent = (comments || []).length || '';
   } catch {}
 }
 
@@ -759,6 +791,10 @@ async function openCardModal(cardId) {
   const linkAttachments = allAttachments.filter(a => a.storage_type === 'EXTERNAL_URL');
   const comments = card.comments || [];
   const priority = card.priority || 'MEDIUM';
+  if (String(cardTabFor) !== String(cardId)) {
+    cardTabFor = cardId;
+    cardTab = card.ai_status === 'WAITING_USER' ? 'comments' : 'details'; // the AI asked: open the chat
+  }
 
   const modalHtml = `
     <div class="jira-modal-header">
@@ -767,6 +803,11 @@ async function openCardModal(cardId) {
     </div>
     <div class="jira-modal-body">
       <div class="jira-modal-main">
+        <div class="card-tabs" role="tablist">
+          <button class="card-tab ${cardTab === 'details' ? 'active' : ''}" data-tab="details" role="tab">Details</button>
+          <button class="card-tab ${cardTab === 'comments' ? 'active' : ''}" data-tab="comments" role="tab">Comments<span class="tab-count" id="cm-count">${comments.length || ''}</span></button>
+        </div>
+        <div class="card-pane" data-pane="details" ${cardTab === 'details' ? '' : 'hidden'}>
         <div>
           <label class="jira-section-title">Title</label>
           <input class="auth-input title-input" id="cm-title" value="${esc(card.title)}" placeholder="Task title">
@@ -881,15 +922,14 @@ async function openCardModal(cardId) {
           </div>
         </div>
 
-        <div>
-          <label class="jira-section-title">Comments${comments.length ? ` (${comments.length})` : ''}</label>
-          <div class="comment-box">
-            <div class="comment-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments)}</div>
-            <div class="inline-form">
-              <input class="auth-input grow" id="new-comment-input" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… (start with @ai to instruct the AI)'}">
-              <button class="ghost small" id="new-comment-btn">Send</button>
-            </div>
+        </div>
+        <div class="card-pane chat-pane" data-pane="comments" ${cardTab === 'comments' ? '' : 'hidden'}>
+          <div class="chat-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments)}</div>
+          <div class="chat-composer">
+            <textarea class="auth-input" id="new-comment-input" rows="1" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… (start with @ai to instruct the AI)'}"></textarea>
+            <button class="ghost small" id="new-comment-btn">Send</button>
           </div>
+          <div class="chat-hint">Enter to send, Shift+Enter for a new line</div>
         </div>
       </div>
 
@@ -1158,20 +1198,38 @@ async function openCardModal(cardId) {
     };
   });
 
-  // Add Comment
+  // Tabs: Details | Comments
+  const chatList = p.querySelector('#cm-comments');
+  const toBottom = () => { chatList.scrollTop = chatList.scrollHeight; };
+  const showTab = tab => {
+    cardTab = tab;
+    p.querySelectorAll('.card-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    p.querySelectorAll('.card-pane').forEach(el => { el.hidden = el.dataset.pane !== tab; });
+    if (tab === 'comments') { toBottom(); p.querySelector('#new-comment-input').focus(); }
+  };
+  p.querySelectorAll('.card-tab').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+  if (cardTab === 'comments') requestAnimationFrame(toBottom);
+
+  // Add Comment: Enter sends, Shift+Enter adds a line; the box grows with the text
   const commentInput = p.querySelector('#new-comment-input');
   const commentBtn = p.querySelector('#new-comment-btn');
+  const fit = () => { commentInput.style.height = 'auto'; commentInput.style.height = Math.min(commentInput.scrollHeight, 160) + 'px'; };
+  commentInput.addEventListener('input', fit);
+  commentInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); commentBtn.click(); }
+  });
   commentBtn.onclick = async () => {
     const val = commentInput.value.trim();
-    if (!val) return;
+    if (!val || commentBtn.disabled) return;
     if (SERVER_MODE && getToken()) {
+      commentBtn.disabled = true;
       try {
         await api(`/api/tasks/${cardId}/comments`, {
           method: 'POST',
           body: JSON.stringify({ content: val }),
         });
         openCardModal(cardId);
-      } catch (e) { alert(e.message); }
+      } catch (e) { alert(e.message); commentBtn.disabled = false; }
     }
   };
 
