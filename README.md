@@ -1,6 +1,6 @@
 # AI-Powered Kanban Platform
 
-A modern AI-powered Kanban platform built on **PostgreSQL + pgvector**, **Beacon (WebSocket relay and Frames storage)**, **MCP (Model Context Protocol)** and **GitHub**.
+A modern AI-powered Kanban platform built on **PostgreSQL + pgvector**, **Beacon (Frames storage)**, **MCP (Model Context Protocol)** and **GitHub**.
 
 Inspired by the Jira workflow, but light, fast and out of the way.
 
@@ -23,8 +23,8 @@ Inspired by the Jira workflow, but light, fast and out of the way.
   - Interactive subtasks with inline checkboxes.
   - Attachment gallery: public image URLs and local uploads straight to **Beacon Frames Storage**.
   - Comment thread and live activity log.
-- **Real-time sync via Beacon**:
-  - WebSocket relay (`ws://...:9001`) with `app_name: "kanban"`. Card moves and AI updates sync across browsers without polling.
+- **Real-time sync, built in**:
+  - The server streams each board's events to its browsers (`GET /api/events?board=<id>`, Server-Sent Events) over the same address as the app. Card moves, comments and AI updates show without reloading. Only the board's own account receives them, and no relay or extra port is needed. Behind nginx, keep `proxy_buffering off` for `/api/events` (the server also sends `X-Accel-Buffering: no`).
 - **DB-backed MCP server**:
   - A stdio MCP server (`mcp_server.py`) connected directly to PostgreSQL, so AI coding assistants can run tools.
 - **English UI with dark and light themes**, and a landing page at `/` when signed out.
@@ -110,7 +110,8 @@ More worker endpoints: `POST /api/agent/runs/<id>/ask` (`question`, `summary`), 
 | `server/db.py` | PostgreSQL connection pooling (`ThreadedConnectionPool`) and transaction manager |
 | `server/migrate.py` | Automatic migration runner, tracked in the `schema_migrations` table |
 | `migrations/` | Ordered SQL DDL migration files (`001_initial_schema.sql`, and so on) |
-| `server/beacon.py` | Beacon client for the WebSocket relay (`port 9001`) and Frames API (`port 9002`) |
+| `server/beacon.py` | Beacon client for the Frames API (`port 9002`) |
+| `server/events.py` | Live updates: in-process events streamed to browsers |
 | `server/auth_api.py` | Authentication: email OTP sign-up (anti-DDoS), PBKDF2 hashing, bearer tokens, API keys |
 | `server/kanban_api.py` | Business logic for tasks, subtasks, attachments, comments, and event broadcast |
 | `server/app.py` | Modular REST API HTTP server |
@@ -138,7 +139,6 @@ DB_USER=kanban
 DB_PASS=your_password
 DB_NAME=kanban
 
-BEACON_WS_URL=ws://your-beacon-host:9001
 BEACON_FRAMES_URL=http://your-beacon-host:9002
 BEACON_FRAMES_INTERNAL_KEY=your_beacon_key
 BEACON_APP_NAME=kanban

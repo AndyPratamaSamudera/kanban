@@ -38,54 +38,82 @@ async function refreshState() {
   }
 }
 
-let beaconWs = null;
-let beaconCfg = null; // { ws_url, app_name } from the server's .env
-async function initBeaconWebSocket() {
-  if (!SERVER_MODE) return;
-  try {
-    if (!beaconCfg) {
-      const res = await fetch('/api/beacon/config');
-      beaconCfg = await res.json();
-    }
-    if (!beaconCfg?.ws_url) return;
-    beaconWs = new WebSocket(beaconCfg.ws_url);
-    beaconWs.onopen = () => {
-      console.log(`[beacon] Connected to WebSocket relay (app: ${beaconCfg.app_name})`);
-      const b = board();
-      if (b) {
-        beaconWs.send(JSON.stringify({
-          app_name: beaconCfg.app_name,
-          data: {
-            room_id: `board_${b.id}`,
-            category: 'group_communication',
-            key: 'web_client',
-            role: 'user',
-            from_id: 'browser',
-            to_id: 0,
-            payload: { event: 'JOIN_ROOM' }
-          }
-        }));
-      }
-    };
-    beaconWs.onmessage = (e) => {
-      try {
-        const msg = JSON.parse(e.data);
-        const evt = msg?.data?.payload?.event;
-        if (evt === 'AGENT_LOG') { appendAgentLog(msg.data.payload); return; }
-        if (evt === 'COMMENT_ADDED') { refreshComments(msg.data.payload); return; }
-        if (evt && ['TASK_MOVED', 'TASK_CREATED', 'TASK_UPDATED', 'TASK_DELETED', 'AI_STATUS'].includes(evt)) {
-          refreshState();
-          if (evt === 'AI_STATUS') refreshAiPanel(msg.data.payload);
-        }
-      } catch {}
-    };
-    beaconWs.onclose = () => {
-      setTimeout(initBeaconWebSocket, 4000);
-    };
-  } catch (err) {
-    console.warn('[beacon] WebSocket connect error:', err);
+// Live updates: the server streams the active board's events (Server-Sent
+// Events over fetch, so the token stays in a header). Reconnects on its own;
+// after repeated failures it polls until the stream works again.
+const live = { board: null, ctrl: null, fails: 0, poll: null, refreshTimer: null };
+
+function ensureLive() {
+  if (!SERVER_MODE || !getToken()) return;
+  const b = board();
+  if (!b || (String(live.board) === String(b.id) && live.ctrl)) return;
+  connectLive(b.id);
+}
+
+function stopLive() {
+  if (live.ctrl) live.ctrl.abort();
+  live.ctrl = null; live.board = null;
+  clearInterval(live.poll); live.poll = null;
+}
+
+// Many events in a burst (an AI run) refetch the board once.
+function refreshSoon() {
+  clearTimeout(live.refreshTimer);
+  live.refreshTimer = setTimeout(refreshState, 250);
+}
+
+function onLiveEvent(evt, data) {
+  if (evt === 'AGENT_LOG') { appendAgentLog(data); return; }
+  if (evt === 'COMMENT_ADDED') { refreshComments(data); return; }
+  if (['TASK_MOVED', 'TASK_CREATED', 'TASK_UPDATED', 'TASK_DELETED', 'AI_STATUS'].includes(evt)) {
+    refreshSoon();
+    if (evt === 'AI_STATUS') refreshAiPanel(data);
   }
 }
+
+async function connectLive(boardId) {
+  if (live.ctrl) live.ctrl.abort();
+  const ctrl = new AbortController();
+  live.ctrl = ctrl; live.board = boardId;
+  let opened = false;
+  try {
+    const res = await fetch(`/api/events?board=${encodeURIComponent(boardId)}`, {
+      headers: { Authorization: 'Bearer ' + getToken() }, signal: ctrl.signal, cache: 'no-store',
+    });
+    if (res.status === 401) { clearAuth(); showLanding(); return; }
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+    opened = true;
+    if (live.fails) refreshState(); // catch up on what happened while disconnected
+    live.fails = 0;
+    clearInterval(live.poll); live.poll = null;
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const frame = buf.slice(0, i); buf = buf.slice(i + 2);
+        const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+        if (!data) continue; // ping or comment
+        try { const m = JSON.parse(data); onLiveEvent(m.event, m.data || {}); } catch {}
+      }
+    }
+  } catch (e) {
+    if (ctrl.signal.aborted) return;
+  }
+  if (ctrl.signal.aborted || live.ctrl !== ctrl) return;
+  live.ctrl = null;
+  live.fails = opened ? 1 : live.fails + 1;
+  if (live.fails >= 3 && !live.poll) live.poll = setInterval(refreshState, 20000);
+  setTimeout(() => { if (String(live.board) === String(boardId) && !live.ctrl) connectLive(boardId); },
+    Math.min(30000, 1000 * 2 ** live.fails));
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && SERVER_MODE && getToken() && !live.ctrl) ensureLive();
+});
 
 async function init() {
   renderThemeToggles();
@@ -100,7 +128,6 @@ async function init() {
     } else {
       state = seed(); save();
     }
-    initBeaconWebSocket();
   }
   render();
   handleGithubOauthReturn();
@@ -202,7 +229,7 @@ function save() {
 function getToken() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null')?.token || null; } catch { return null; } }
 function getUser() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || 'null')?.user || null; } catch { return null; } }
 function setAuth(token, user) { localStorage.setItem(AUTH_KEY, JSON.stringify({ token, user })); }
-function clearAuth() { localStorage.removeItem(AUTH_KEY); }
+function clearAuth() { localStorage.removeItem(AUTH_KEY); if (typeof stopLive === "function") stopLive(); }
 
 async function api(path, opts = {}) {
   const token = getToken();
@@ -507,6 +534,7 @@ function render() {
   renderColumns(board());
   renderProfile();
   renderApiKey();
+  ensureLive();
 }
 
 function renderSidebar() {

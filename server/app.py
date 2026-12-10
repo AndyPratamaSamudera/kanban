@@ -25,7 +25,7 @@ from server.auth_api import (
     handle_verify,
 )
 from server import agent_api, fleet_api, github_oauth, storage
-from server.beacon import BEACON_APP_NAME, BEACON_WS_URL
+from server import events
 from server.db import execute, init_pool, query
 from server.kanban_api import ApiError as KanbanApiError
 from server.kanban_api import (
@@ -126,6 +126,36 @@ class KanbanHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def stream_events(self, user, query_str):
+        """Stream a board's live updates until the browser goes away."""
+        qs = urllib.parse.parse_qs(query_str)
+        try:
+            board_id = int((qs.get("board") or [""])[0])
+        except ValueError:
+            raise ApiError(400, "board is required")
+        ws = get_user_workspace(user["id"])
+        if not query("SELECT id FROM boards WHERE id = %s AND workspace_id = %s;", (board_id, ws["id"]), one=True):
+            raise ApiError(403, "Not your board")
+        sub = events.subscribe(f"board_{board_id}")
+        self.close_connection = True  # the stream ends the connection
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("X-Accel-Buffering", "no")  # nginx: do not buffer
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"retry: 3000\n: connected\n\n")
+            self.wfile.flush()
+            while True:
+                frame = sub.next(timeout=20)
+                self.wfile.write(frame.encode("utf-8") if frame else b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            events.unsubscribe(sub)
 
     def send_redirect(self, location):
         self.send_response(302)
@@ -233,13 +263,6 @@ class KanbanHandler(BaseHTTPRequestHandler):
                 body = parse_json_body(self)
                 return self.send_json(200, handle_login(body))
 
-        # 2. Beacon config (public or authenticated)
-        if section == "beacon" and len(parts) > 1 and parts[1] == "config":
-            return self.send_json(200, {
-                "ws_url": BEACON_WS_URL,
-                "app_name": BEACON_APP_NAME,
-            })
-
         # GitHub OAuth callback (public: browser redirect from github.com, user bound via state)
         if section == "github" and parts[1:] == ["callback"] and method == "GET":
             try:
@@ -287,6 +310,10 @@ class KanbanHandler(BaseHTTPRequestHandler):
             section == "agent" and len(parts) > 1 and parts[1] in ("claim", "runs", "projects", "answers", "whoami", "inventory")
         ):
             raise ApiError(403, "Worker tokens can only call worker endpoints (/api/agent/claim, /api/agent/runs/*, /api/agent/projects, /api/agent/answers, /api/agent/whoami, /api/agent/inventory)")
+
+        # Live updates: GET /api/events?board=<id> (Server-Sent Events)
+        if section == "events" and len(parts) == 1 and method == "GET":
+            return self.stream_events(user, query_str)
 
         # Fleet link: GET /api/fleet, POST /api/fleet/codes, DELETE /api/fleet
         if section == "fleet":
@@ -371,7 +398,8 @@ class KanbanHandler(BaseHTTPRequestHandler):
                 if len(parts) == 3 and parts[2] == "comments":
                     if method == "GET":
                         task = get_task_detail(user, task_id)
-                        return self.send_json(200, {"comments": task["comments"]})
+                        return self.send_json(200, {"comments": task["comments"], "activity": task["activity"],
+                                                    "files": task["files"]})
                     if method == "POST":
                         body = parse_json_body(self)
                         return self.send_json(201, add_comment(user, task_id, str(body.get("content", ""))))
@@ -387,6 +415,12 @@ class KanbanHandler(BaseHTTPRequestHandler):
                         filename = file_item["filename"] or "upload.png"
                         file_data = file_item["data"] or b""
                         mime_type = file_item["content_type"] or "application/octet-stream"
+                        # ?kind=comment: an image pasted in a comment, not part of the card's media
+                        kind = "COMMENT" if urllib.parse.parse_qs(query_str).get("kind") == ["comment"] else "CARD"
+                        if kind == "COMMENT" and not mime_type.startswith("image/"):
+                            raise ApiError(400, "Only images can be added to a comment")
+                        if kind == "COMMENT" and len(file_data) > 10 * 1024 * 1024:
+                            raise ApiError(413, "Images in comments can be 10 MB at most")
                         get_task_detail(user, task_id)  # 404 before storing anything if the card isn't ours
 
                         storage_type, key = storage.save(task_id, filename, file_data, mime_type)
@@ -399,6 +433,7 @@ class KanbanHandler(BaseHTTPRequestHandler):
                                 url_or_key=key,
                                 mime_type=mime_type,
                                 file_size=len(file_data),
+                                kind=kind,
                             )
                         except Exception:
                             storage.delete({"storage_type": storage_type, "url_or_key": key})
@@ -559,7 +594,6 @@ def run_server(host="0.0.0.0", port=PORT):
     server.daemon_threads = True
     server.allow_reuse_address = True
     print(f"[kanban-server] Running on http://{host}:{port}")
-    print(f"[beacon] WS Relay: {BEACON_WS_URL} (App: {BEACON_APP_NAME})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
