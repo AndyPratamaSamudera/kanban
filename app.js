@@ -1006,6 +1006,33 @@ function showConfirm(title, msg, onYes) {
   p.querySelector('[data-x="yes"]').onclick = () => { closeOverlay(); onYes(); };
 }
 
+// Deleting a card asks for its key (KAN-4), so a slip of the mouse deletes nothing.
+function confirmDeleteTask(card, onCancel, onYes) {
+  const key = String(card.task_key || '').trim();
+  const p = openOverlay(`
+    <h3>Delete ${esc(key || 'this task')}?</h3>
+    <p class="overlay-msg"><b>${esc(card.title || 'Untitled')}</b> is deleted with its comments, images and AI runs. This cannot be undone.</p>
+    ${key ? `<label class="field-label" for="del-key">Type <code>${esc(key)}</code> to confirm</label>
+    <input class="auth-input" id="del-key" placeholder="${esc(key)}" autocomplete="off" spellcheck="false">` : ''}
+    <div class="overlay-actions">
+      <button class="ghost" data-x="no">Cancel</button>
+      <button class="danger" data-x="yes" ${key ? 'disabled' : ''}>Delete task</button>
+    </div>`);
+  const input = p.querySelector('#del-key');
+  const yes = p.querySelector('[data-x="yes"]');
+  const matches = () => !key || input.value.trim().toUpperCase() === key.toUpperCase();
+  if (input) {
+    input.oninput = () => { yes.disabled = !matches(); };
+    input.onkeydown = e => {
+      if (e.key === 'Enter' && matches()) yes.click();
+      if (e.key === 'Escape') { e.stopPropagation(); onCancel(); }
+    };
+    setTimeout(() => input.focus(), 0);
+  }
+  p.querySelector('[data-x="no"]').onclick = onCancel;
+  yes.onclick = () => { if (matches()) onYes(); };
+}
+
 function showPrompt(title, placeholder, value, onOk) {
   const p = openOverlay(`
     <h3>${esc(title)}</h3>
@@ -1518,7 +1545,7 @@ async function openCardModal(cardId) {
   });
 
   // Delete Task
-  p.querySelector('[data-x="del"]').onclick = async () => {
+  p.querySelector('[data-x="del"]').onclick = () => confirmDeleteTask(card, () => openCardModal(cardId), async () => {
     if (SERVER_MODE && getToken()) {
       try {
         await api(`/api/tasks/${cardId}`, { method: 'DELETE' });
@@ -1532,7 +1559,7 @@ async function openCardModal(cardId) {
       if (i >= 0) { c.cards.splice(i, 1); break; }
     }
     closeOverlay(); save(); render();
-  };
+  });
 
   // Save Task Changes
   p.querySelector('[data-x="ok"]').onclick = async () => {
