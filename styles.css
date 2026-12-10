@@ -720,8 +720,9 @@ select.auth-input {
    Task modal
    ========================================================================== */
 .jira-modal {
-  max-width: 900px !important;
+  max-width: 780px !important;
   width: 94vw !important;
+  height: min(90vh, 820px); /* fixed, so switching tabs does not jump */
   max-height: 90vh;
   display: flex;
   flex-direction: column;
@@ -750,16 +751,19 @@ select.auth-input {
   min-width: 0;
 }
 
-.jira-modal-sidebar {
-  width: 280px;
-  flex-shrink: 0;
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  background: var(--bg);
-  border-left: 1px solid var(--line-soft);
+.jira-modal-footer {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 10px 20px; border-top: 1px solid var(--line-soft);
 }
+.jira-modal-footer .primary { min-width: 96px; }
+.jira-modal-footer .danger-text { background: none; border-color: transparent; }
+.jira-modal-footer .danger-text:hover { background: var(--danger-soft); }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.ai-box { display: flex; flex-direction: column; gap: 12px; }
+.ai-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.card-tab .ico { opacity: .8; }
+.tab-badge { font-size: 10.5px; padding: 1px 6px; margin-left: 2px; }
+.tab-badge.ai-IDLE { display: none; }
 
 .jira-section-title {
   display: block;
@@ -1131,10 +1135,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 /* ==========================================================================
    Responsive
    ========================================================================== */
-@media (max-width: 768px) {
-  .jira-modal-body { flex-direction: column; }
-  .jira-modal-sidebar { width: 100%; border-left: 0; border-top: 1px solid var(--line-soft); }
-}
 @media (max-width: 720px) {
   .sidebar { width: 60px; }
   .sidebar-header { padding: 14px 8px; }

@@ -632,8 +632,6 @@ async function refreshComments(payload) {
 }
 
 function cardHTML(c) {
-  const subtasks = c.subtasks || [];
-  const completedSubtasks = subtasks.filter(s => s.is_completed).length;
   const attachments = c.attachments || [];
   const imageAtt = attachments.find(a => (a.mime_type && a.mime_type.startsWith('image/')) || (a.storage_type === 'EXTERNAL_URL' && /\.(png|jpe?g|webp|gif)/i.test(a.url_or_key)));
   let thumbSrc = '';
@@ -659,7 +657,6 @@ function cardHTML(c) {
       </div>` : ''}
     <div class="card-bottom-bar">
       <div class="card-metrics">
-        ${subtasks.length ? `<span class="metric-item" title="Subtasks">${ico('check')} ${completedSubtasks}/${subtasks.length}</span>` : ''}
         ${attachments.length ? `<span class="metric-item" title="Attachments">${ico('clip')} ${attachments.length}</span>` : ''}
         ${c.due ? `<span class="metric-item" title="Due date">${ico('cal')} ${esc(c.due)}</span>` : ''}
         ${c.github_branch ? `<span class="metric-item" title="Branch">${ico('branch')} <span class="metric-trunc">${esc(c.github_branch)}</span></span>` : ''}
@@ -785,7 +782,6 @@ async function openCardModal(cardId) {
     } catch {}
   }
 
-  const subtasks = card.subtasks || [];
   const allAttachments = card.attachments || [];
   const fileAttachments = allAttachments.filter(a => a.storage_type !== 'EXTERNAL_URL');
   const linkAttachments = allAttachments.filter(a => a.storage_type === 'EXTERNAL_URL');
@@ -806,11 +802,28 @@ async function openCardModal(cardId) {
         <div class="card-tabs" role="tablist">
           <button class="card-tab ${cardTab === 'details' ? 'active' : ''}" data-tab="details" role="tab">Details</button>
           <button class="card-tab ${cardTab === 'comments' ? 'active' : ''}" data-tab="comments" role="tab">Comments<span class="tab-count" id="cm-count">${comments.length || ''}</span></button>
+          <button class="card-tab ${cardTab === 'ai' ? 'active' : ''}" data-tab="ai" role="tab">${ico('bolt')} AI<span class="ai-status-badge ai-${esc(card.ai_status || 'IDLE')} tab-badge" id="cm-ai-status">${esc(aiLabel(card.ai_status || 'IDLE'))}</span></button>
         </div>
         <div class="card-pane" data-pane="details" ${cardTab === 'details' ? '' : 'hidden'}>
         <div>
           <label class="jira-section-title">Title</label>
           <input class="auth-input title-input" id="cm-title" value="${esc(card.title)}" placeholder="Task title">
+        </div>
+
+        <div class="field-row">
+          <div>
+            <label class="jira-section-title">Priority</label>
+            <select class="auth-input" id="cm-priority">
+              <option value="LOW" ${priority === 'LOW' ? 'selected' : ''}>Low</option>
+              <option value="MEDIUM" ${priority === 'MEDIUM' ? 'selected' : ''}>Medium</option>
+              <option value="HIGH" ${priority === 'HIGH' ? 'selected' : ''}>High</option>
+              <option value="URGENT" ${priority === 'URGENT' ? 'selected' : ''}>Urgent</option>
+            </select>
+          </div>
+          <div>
+            <label class="jira-section-title">Due date</label>
+            <input class="auth-input" id="cm-due" type="date" value="${esc(card.due || '')}">
+          </div>
         </div>
 
         <!-- 1. Media & Attachments Section (Upload Teratas & Carousel) -->
@@ -900,28 +913,6 @@ async function openCardModal(cardId) {
           <textarea class="auth-input" id="cm-desc" rows="3" placeholder="Add a description…">${esc(card.desc || card.description || '')}</textarea>
         </div>
 
-        <div>
-          <label class="jira-section-title">Acceptance criteria</label>
-          <textarea class="auth-input" id="cm-ac" rows="3" placeholder="When is this task done? The AI reads this too.">${esc(card.acceptance_criteria || '')}</textarea>
-        </div>
-
-        <div>
-          <label class="jira-section-title">Subtasks (${subtasks.filter(s => s.is_completed).length}/${subtasks.length})</label>
-          <div class="subtask-list" id="cm-subtask-list">
-            ${subtasks.map(s => `
-              <div class="subtask-item ${s.is_completed ? 'done' : ''}">
-                <input type="checkbox" data-st-id="${s.id}" ${s.is_completed ? 'checked' : ''}>
-                <span class="grow">${esc(s.title)}</span>
-                <button class="icon-btn danger-text" data-st-del="${s.id}" title="Delete">✕</button>
-              </div>
-            `).join('')}
-          </div>
-          <div class="inline-form">
-            <input class="auth-input grow" id="new-st-input" placeholder="New subtask…">
-            <button class="ghost small" id="new-st-btn">Add</button>
-          </div>
-        </div>
-
         </div>
         <div class="card-pane chat-pane" data-pane="comments" ${cardTab === 'comments' ? '' : 'hidden'}>
           <div class="chat-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments)}</div>
@@ -931,119 +922,54 @@ async function openCardModal(cardId) {
           </div>
           <div class="chat-hint">Enter to send, Shift+Enter for a new line</div>
         </div>
-      </div>
-
-      <div class="jira-modal-sidebar">
-        <div>
-          <label class="jira-section-title">Priority</label>
-          <select class="auth-input" id="cm-priority">
-            <option value="LOW" ${priority === 'LOW' ? 'selected' : ''}>Low</option>
-            <option value="MEDIUM" ${priority === 'MEDIUM' ? 'selected' : ''}>Medium</option>
-            <option value="HIGH" ${priority === 'HIGH' ? 'selected' : ''}>High</option>
-            <option value="URGENT" ${priority === 'URGENT' ? 'selected' : ''}>Urgent</option>
-          </select>
-        </div>
-
-        <div>
-          <label class="jira-section-title">Due date</label>
-          <input class="auth-input" id="cm-due" type="date" value="${esc(card.due || '')}">
-        </div>
-
-        <div>
-          <label class="jira-section-title">AI Agent</label>
-          <div class="side-box">
-            <div class="side-row">
-              <span class="field-label">Status</span>
-              <span class="ai-status-badge ai-${esc(card.ai_status || 'IDLE')}" id="cm-ai-status">${esc(aiLabel(card.ai_status || 'IDLE'))}</span>
+        <div class="card-pane" data-pane="ai" ${cardTab === 'ai' ? '' : 'hidden'}>
+          <div class="ai-box">
+            <div class="field-row">
+              <div>
+                <label class="jira-section-title">Repository</label>
+                <select class="auth-input" id="cm-repo">
+                  <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
+                </select>
+              </div>
+              <div>
+                <label class="jira-section-title">Base branch</label>
+                <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
+                  <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
+                </select>
+              </div>
             </div>
-            <label class="field-label">Repository</label>
-            <select class="auth-input" id="cm-repo">
-              <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
-            </select>
-            <label class="field-label">Base branch</label>
-            <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
-              <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
-            </select>
-            <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
-            <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
+            <div class="ai-actions">
+              <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
+              <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
+            </div>
             <div class="field-hint">Build: the AI changes the code and opens a PR. Plan: the AI splits this card into ordered cards (and creates a repository if none is picked). Add instructions in a comment starting with <code>@ai</code>.</div>
           </div>
-          <div class="ai-run-panel" id="cm-ai-runs"></div>
-        </div>
 
-        ${planLinksHtml(card)}
-
-        ${card.github_branch || card.github_pr_url || card.deploy_url ? `
-        <div>
-          <label class="jira-section-title">GitHub</label>
+          ${card.github_branch || card.github_pr_url || card.deploy_url ? `
           <div class="side-box">
             ${card.deploy_url ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.deploy_url)}" target="_blank" rel="noopener">${esc(card.deploy_url)}</a></div>` : ''}
             ${card.github_branch ? `<div class="side-row start">${ico('branch')} <code>${esc(card.github_branch)}</code></div>` : ''}
             ${card.github_pr_url ? `<div class="side-row start">${ico('pr')} <a class="text-link" href="${esc(card.github_pr_url)}" target="_blank" rel="noopener">Pull Request #${esc(card.github_pr_number || '')}</a></div>` : ''}
-          </div>
-        </div>` : ''}
+          </div>` : ''}
 
-        <div class="side-actions">
-          <button data-x="ok" class="primary">Save</button>
-          <button class="ghost danger-text small" data-x="del">Delete task</button>
+          ${planLinksHtml(card)}
+
+          <div class="ai-run-panel" id="cm-ai-runs"></div>
         </div>
       </div>
+    </div>
+    <div class="jira-modal-footer">
+      <button class="ghost danger-text small" data-x="del">Delete task</button>
+      <button data-x="ok" class="primary">Save</button>
     </div>`;
 
   const p = openOverlay(modalHtml, 'jira-modal');
   const title = p.querySelector('#cm-title');
   const desc = p.querySelector('#cm-desc');
-  const ac = p.querySelector('#cm-ac');
   const prioritySel = p.querySelector('#cm-priority');
   const due = p.querySelector('#cm-due');
 
   p.querySelector('[data-x="close"]').onclick = closeOverlay;
-
-  // Subtask checkbox toggle
-  p.querySelectorAll('[data-st-id]').forEach(cb => {
-    cb.onchange = async () => {
-      const stId = cb.dataset.stId;
-      if (SERVER_MODE && getToken()) {
-        try {
-          await api(`/api/subtasks/${stId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ is_completed: cb.checked }),
-          });
-          openCardModal(cardId);
-        } catch (e) { alert(e.message); }
-      }
-    };
-  });
-
-  // Subtask delete
-  p.querySelectorAll('[data-st-del]').forEach(btn => {
-    btn.onclick = async () => {
-      const stId = btn.dataset.stDel;
-      if (SERVER_MODE && getToken()) {
-        try {
-          await api(`/api/subtasks/${stId}`, { method: 'DELETE' });
-          openCardModal(cardId);
-        } catch (e) { alert(e.message); }
-      }
-    };
-  });
-
-  // Add subtask
-  const newStInput = p.querySelector('#new-st-input');
-  const newStBtn = p.querySelector('#new-st-btn');
-  newStBtn.onclick = async () => {
-    const val = newStInput.value.trim();
-    if (!val) return;
-    if (SERVER_MODE && getToken()) {
-      try {
-        await api(`/api/tasks/${cardId}/subtasks`, {
-          method: 'POST',
-          body: JSON.stringify({ title: val }),
-        });
-        openCardModal(cardId);
-      } catch (e) { alert(e.message); }
-    }
-  };
 
   // --- Media & Attachment Handlers ---
   const mediaDropzone = p.querySelector('#media-dropzone');
@@ -1289,13 +1215,11 @@ async function openCardModal(cardId) {
   p.querySelector('[data-x="ok"]').onclick = async () => {
     const newTitle = title.value.trim() || card.title;
     const newDesc = desc.value.trim();
-    const newAc = ac.value.trim();
     const newPriority = prioritySel.value;
     const newDue = due.value || undefined;
 
     card.title = newTitle;
     card.desc = newDesc;
-    card.acceptance_criteria = newAc;
     card.priority = newPriority;
     card.due = newDue;
     touch(card);
@@ -1307,7 +1231,6 @@ async function openCardModal(cardId) {
           body: JSON.stringify({
             title: newTitle,
             description: newDesc,
-            acceptance_criteria: newAc,
             priority: newPriority,
             due_date: newDue,
             ...repoFields(p.querySelector('#cm-repo').value),
@@ -1726,7 +1649,7 @@ function appendAgentLog(payload) {
 function refreshAiPanel(payload) {
   if (!payload || String(payload.task_id) !== aiPanelTaskId) return;
   const badge = document.getElementById('cm-ai-status');
-  if (badge) { badge.className = `ai-status-badge ai-${payload.ai_status}`; badge.textContent = aiLabel(payload.ai_status); }
+  if (badge) { badge.className = `ai-status-badge ai-${payload.ai_status} tab-badge`; badge.textContent = aiLabel(payload.ai_status); }
   loadAiRuns(payload.task_id);
 }
 
