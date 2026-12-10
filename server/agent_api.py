@@ -493,11 +493,15 @@ def _reap_stale(ws_id):
                 worker_id = NULL
             WHERE workspace_id = %s AND status = 'RUNNING'
               AND heartbeat_at < NOW() - INTERVAL '{STALE_MINUTES} minutes'
-            RETURNING id, task_id, status;""",
+            RETURNING id, task_id, status, kind;""",
         (MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, ws_id),
         commit=True,
     ) or []
     for r in stale:
+        if r.get("kind") == "preview":  # the card's AI status is not the preview's
+            execute("UPDATE tasks SET preview_status = %s WHERE id = %s;",
+                    ("FAILED" if r["status"] == "FAILED" else "QUEUED", r["task_id"]))
+            continue
         t = query("SELECT board_id FROM tasks WHERE id = %s;", (r["task_id"],), one=True)
         if t:
             _set_task_ai_status(r["task_id"], t["board_id"], r["status"])
@@ -508,7 +512,7 @@ def claim_run(user, body):
     _reap_stale(ws["id"])
     worker = _upsert_worker(ws["id"], body, "IDLE")
     # Older workers (worker/worker.py) only know code runs; Fleet sends kinds=["code","plan"].
-    kinds = [str(k) for k in (body.get("kinds") or ["code"]) if str(k) in ("code", "plan")] or ["code"]
+    kinds = [str(k) for k in (body.get("kinds") or ["code"]) if str(k) in ("code", "plan", "preview")] or ["code"]
 
     run = query(
         """UPDATE agent_runs SET status = 'RUNNING', worker_id = %s, claimed_at = NOW(),
@@ -566,7 +570,13 @@ def claim_run(user, body):
         (task["id"],),
     )
     kind = run.get("kind") or "code"
-    if kind == "plan":
+    if kind == "preview":
+        # The card's work branch (or its base); the AI status is left alone.
+        branch = task.get("github_branch") or task.get("github_base_branch") or (repo["default_branch"] if repo else "")
+        stopping = (run.get("instruction") or "") == "stop"
+        execute("UPDATE tasks SET preview_status = %s WHERE id = %s;", ("STOPPING" if stopping else "STARTING", task["id"]))
+        _broadcast(task["board_id"], "TASK_UPDATED", {"task_id": task["id"]})
+    elif kind == "plan":
         branch = ""
         _set_task_ai_status(task["id"], task["board_id"], "RUNNING")
     else:
@@ -654,6 +664,8 @@ def heartbeat(user, run_id, body):
 
 def complete_run(user, run_id, body):
     ws, run = _owned_run(user, run_id, body)
+    if run.get("kind") == "preview":
+        return _complete_preview(ws, run, body)
     provider = str(body.get("provider") or "unknown")[:50]
     model = str(body.get("model") or "unknown")[:100]
     summary = str(body.get("summary") or "")[:20000]
@@ -726,6 +738,68 @@ def complete_run(user, run_id, body):
     return {"ok": True, "status": final_status}
 
 
+def _complete_preview(ws, run, body):
+    """A preview started (deploy_status ok + url), failed, or was stopped."""
+    status = str(body.get("deploy_status") or "")
+    url = (str(body.get("deploy_url") or "").strip()[:512]) or None
+    detail = str(body.get("summary") or "")[:4000]
+    node = str(body.get("node") or body.get("worker") or "worker")[:100]
+    final = "SUCCEEDED" if status in ("ok", "stopped") else "FAILED"
+    execute(
+        """UPDATE agent_runs SET status = %s, summary = %s, deploy_url = %s, deploy_status = %s,
+                  error_message = %s, finished_at = NOW() WHERE id = %s;""",
+        (final, detail, url, status or None, None if final == "SUCCEEDED" else (detail or "Preview failed"), run["id"]),
+    )
+    _upsert_worker(ws["id"], body, "IDLE")
+    if status == "stopped":
+        execute("UPDATE tasks SET preview_status = NULL, preview_url = NULL WHERE id = %s;", (run["task_id"],))
+        _add_ai_comment(run["task_id"], f"Preview stopped on {node}.")
+    elif status == "ok":
+        execute("UPDATE tasks SET preview_status = 'LIVE', preview_url = %s WHERE id = %s;", (url, run["task_id"]))
+        _add_ai_comment(run["task_id"], f"Preview running on {node}: {url or '(no port in .fleet/deploy.json)'}")
+    else:
+        execute("UPDATE tasks SET preview_status = 'FAILED' WHERE id = %s;", (run["task_id"],))
+        _add_ai_comment(run["task_id"], f"Preview failed on {node}.\n\n{detail[-2000:]}")
+    _broadcast(run["board_id"], "TASK_UPDATED", {"task_id": run["task_id"]})
+    return {"ok": True, "status": final}
+
+
+def enqueue_preview_run(user, task_id, stop=False):
+    """'Deploy preview' / 'Stop' on a card: Fleet runs it on the card's server."""
+    ws = _workspace(user)
+    task = query("SELECT * FROM tasks WHERE id = %s AND workspace_id = %s;", (task_id, ws["id"]), one=True)
+    if not task:
+        raise ApiError(404, "Task not found")
+    repo = None
+    if task.get("local_path"):
+        if not task.get("ai_node"):
+            raise ApiError(400, "Pick the worker that has this folder")
+    else:
+        repo = _resolve_repo(task, ws["id"]) if task.get("github_repo") else None
+        if not repo:
+            raise ApiError(400, "Pick a repository or a folder on a worker first")
+        if not stop and not task.get("github_branch"):
+            raise ApiError(400, "Build with AI first: the preview runs the card's branch")
+    with transaction() as cur:
+        cur.execute("SELECT id FROM tasks WHERE id = %s FOR UPDATE;", (task_id,))
+        cur.execute(
+            "SELECT id FROM agent_runs WHERE task_id = %s AND kind = 'preview' AND status IN %s LIMIT 1;",
+            (task_id, ACTIVE_STATUSES),
+        )
+        if cur.fetchone():
+            raise ApiError(409, "A preview is already starting or stopping")
+        cur.execute(
+            """INSERT INTO agent_runs (task_id, workspace_id, repo_id, status, instruction, created_by,
+                                       provider, model, kind)
+               VALUES (%s, %s, %s, 'QUEUED', %s, %s, 'fleet', 'preview', 'preview') RETURNING id;""",
+            (task_id, ws["id"], repo["id"] if repo else None, "stop" if stop else "", user["id"]),
+        )
+        run_id = cur.fetchone()["id"]
+        cur.execute("UPDATE tasks SET preview_status = 'QUEUED', updated_at = NOW() WHERE id = %s;", (task_id,))
+    _broadcast(task["board_id"], "TASK_UPDATED", {"task_id": task_id})
+    return {"ok": True, "run_id": run_id}
+
+
 def _finish_merged(user, run, model, body, summary, pr_url, pr_number, deploy_url, deploy_status):
     """PR merged by the worker (tests + AI review passed), maybe deployed."""
     deploy_failed = deploy_status == "failed"
@@ -775,6 +849,11 @@ def fail_run(user, run_id, body):
         (error, run_id),
     )
     _upsert_worker(ws["id"], body, "IDLE")
+    if run.get("kind") == "preview":
+        execute("UPDATE tasks SET preview_status = 'FAILED' WHERE id = %s;", (run["task_id"],))
+        _add_ai_comment(run["task_id"], f"Preview failed: {error[-2000:]}")
+        _broadcast(run["board_id"], "TASK_UPDATED", {"task_id": run["task_id"]})
+        return {"ok": True}
     _set_task_ai_status(run["task_id"], run["board_id"], "FAILED")
     _add_ai_comment(run["task_id"], f"🤖 Failed: {error[-2000:]}")
     _broadcast(run["board_id"], "TASK_UPDATED", {"task_id": run["task_id"]})

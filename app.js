@@ -578,6 +578,7 @@ function ico(name, size = 14) {
 }
 const AI_LABEL = { QUEUED: 'Queued', RUNNING: 'AI working', FAILED: 'AI failed', NO_CHANGES: 'No changes', DONE: 'PR opened', SUCCEEDED: 'PR opened', PR_CREATED: 'PR opened', WAITING_USER: 'Waiting for answer', WAITING_QUOTA: 'Waiting for quota', ANSWERED: 'Answered', SUPERSEDED: 'Superseded', IDLE: 'Not started', PLANNED: 'Planned', BLOCKED: 'Waiting on other cards', MERGED: 'Merged', DEPLOYED: 'Deployed', DEPLOY_FAILED: 'Deploy failed' };
 const aiLabel = st => AI_LABEL[st] || st;
+const PREVIEW_LABEL = { QUEUED: 'Queued', STARTING: 'Starting', LIVE: 'Live', STOPPING: 'Stopping', FAILED: 'Failed' };
 
 // Turns http(s) links in already-escaped text into links (the PR link the AI posts).
 function linkify(html) {
@@ -987,6 +988,19 @@ async function openCardModal(cardId) {
             <div class="field-hint">Build: the AI changes the code (and opens a PR on GitHub). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with <code>@ai</code>.</div>
           </div>
 
+          <div class="preview-box">
+            <div class="preview-head">
+              <label class="jira-section-title flush">Preview</label>
+              ${card.preview_status ? `<span class="ai-status-badge preview-${esc(card.preview_status)}">${esc(PREVIEW_LABEL[card.preview_status] || card.preview_status)}</span>` : ''}
+            </div>
+            ${card.preview_url && card.preview_status === 'LIVE' ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.preview_url)}" target="_blank" rel="noopener">${esc(card.preview_url)}</a></div>` : ''}
+            <div class="ai-actions">
+              <button class="ghost small" id="preview-btn" ${['QUEUED', 'STARTING', 'STOPPING'].includes(card.preview_status) ? 'disabled' : ''}>${card.preview_status === 'LIVE' ? 'Redeploy preview' : 'Deploy preview'}</button>
+              ${['LIVE', 'FAILED'].includes(card.preview_status) ? '<button class="ghost small danger-text" id="preview-stop-btn">Stop</button>' : ''}
+            </div>
+            <div class="field-hint">Runs this card's work on its server so you can try it before merging. When the server has Tailscale, the link opens from any of your devices on the same tailnet.</div>
+          </div>
+
           ${card.github_branch || card.github_pr_url || card.deploy_url ? `
           <div class="side-box">
             ${card.deploy_url ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.deploy_url)}" target="_blank" rel="noopener">${esc(card.deploy_url)}</a></div>` : ''}
@@ -1219,6 +1233,19 @@ async function openCardModal(cardId) {
       openCardModal(cardId);
     } catch (e) { showToast(e.message); }
   };
+
+  const previewCall = async method => {
+    if (!(SERVER_MODE && getToken())) return;
+    try {
+      if (method === 'POST') await saveAiFields({ needCode: true });
+      await api(`/api/tasks/${cardId}/ai-preview`, { method, body: '{}' });
+      showToast(method === 'POST' ? 'Preview queued' : 'Stopping the preview');
+      openCardModal(cardId);
+    } catch (e) { showToast(e.message); }
+  };
+  p.querySelector('#preview-btn').onclick = () => previewCall('POST');
+  const stopBtn = p.querySelector('#preview-stop-btn');
+  if (stopBtn) stopBtn.onclick = () => previewCall('DELETE');
 
   p.querySelector('#plan-ai-btn').onclick = async () => {
     if (!(SERVER_MODE && getToken())) return;

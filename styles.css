@@ -797,6 +797,11 @@ select.auth-input {
 .wbadge.busy { background: var(--info-soft); color: var(--info); }
 .worker-opt.active .wbadge { background: var(--surface); }
 .worker-picker.static .worker-opt { cursor: default; }
+.preview-box { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+.preview-head { display: flex; align-items: center; gap: 8px; }
+.ai-status-badge.preview-LIVE { background: var(--accent-soft); color: var(--accent); }
+.ai-status-badge.preview-QUEUED, .ai-status-badge.preview-STARTING, .ai-status-badge.preview-STOPPING { background: var(--warn-soft); color: var(--warn); }
+.ai-status-badge.preview-FAILED { background: var(--danger-soft); color: var(--danger); }
 .worker-picker.static .worker-opt:hover { background: none; }
 
 .jira-section-title {

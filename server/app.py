@@ -354,6 +354,10 @@ class KanbanHandler(BaseHTTPRequestHandler):
                     if method == "POST":
                         return self.send_json(201, agent_api.enqueue_agent_run(user, task_id))
 
+                # /api/tasks/<id>/ai-preview: POST starts (or redeploys) the preview, DELETE stops it
+                if len(parts) == 3 and parts[2] == "ai-preview" and method in ("POST", "DELETE"):
+                    return self.send_json(201, agent_api.enqueue_preview_run(user, task_id, stop=method == "DELETE"))
+
                 # POST /api/tasks/<id>/ai-plan: break the card into child cards with AI
                 if len(parts) == 3 and parts[2] == "ai-plan" and method == "POST":
                     return self.send_json(201, agent_api.enqueue_plan_run(user, task_id))
