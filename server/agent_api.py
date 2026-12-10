@@ -409,7 +409,6 @@ def report_inventory(user, body):
             "os": _clip(n.get("os"), 30),
             "arch": _clip(n.get("arch"), 30),
             "cpus": int(n.get("cpus") or 0),
-            "tailscale_ip": _clip(n.get("tailscale_ip"), 64),
             "folders_root": _clip(n.get("folders_root"), 512),
         })
     models = []

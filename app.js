@@ -1001,7 +1001,7 @@ async function openCardModal(cardId) {
               <button class="ghost small" id="preview-btn" ${['QUEUED', 'STARTING', 'STOPPING'].includes(card.preview_status) ? 'disabled' : ''}>${card.preview_status === 'LIVE' ? 'Redeploy preview' : 'Deploy preview'}</button>
               ${['LIVE', 'FAILED'].includes(card.preview_status) ? '<button class="ghost small danger-text" id="preview-stop-btn">Stop</button>' : ''}
             </div>
-            <div class="field-hint">Runs this card's work on its server so you can try it before merging. When the server has Tailscale, the link opens from any of your devices on the same tailnet.</div>
+            <div class="field-hint">Runs this card's work on its server so you can try it first. The link opens through Fleet from any network, after you sign in with this Kanban account.</div>
           </div>
 
           ${(!card.local_path && (card.github_branch || card.github_pr_url)) || card.deploy_url ? `
