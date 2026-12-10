@@ -493,6 +493,12 @@ def update_task(user, task_id, body):
     if "github_pr_url" in body:
         updates.append("github_pr_url = %s")
         params.append(body["github_pr_url"])
+    # Per-card AI targets (AI tab): empty string clears a field.
+    for field, limit in (("ai_node", 100), ("ai_model", 200), ("github_target_branch", 255), ("local_path", 1024)):
+        if field in body:
+            val = str(body[field] or "").strip()[:limit]
+            updates.append(f"{field} = %s")
+            params.append(val or None)
 
     if body.get("github_account_id") and body.get("github_repo"):
         from server.agent_api import link_repo_account

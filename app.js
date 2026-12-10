@@ -924,25 +924,67 @@ async function openCardModal(cardId) {
         </div>
         <div class="card-pane" data-pane="ai" ${cardTab === 'ai' ? '' : 'hidden'}>
           <div class="ai-box">
-            <div class="field-row">
-              <div>
-                <label class="jira-section-title">Repository</label>
-                <select class="auth-input" id="cm-repo">
-                  <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
-                </select>
+            <div>
+              <label class="jira-section-title">Worker</label>
+              <div class="worker-picker" id="cm-workers"><div class="field-hint">Loading workers…</div></div>
+            </div>
+            <div>
+              <label class="jira-section-title" for="cm-model">Model</label>
+              <select class="auth-input" id="cm-model">
+                <option value="${esc(card.ai_model || '')}">${esc(card.ai_model || 'Default (your AI keys, in order)')}</option>
+              </select>
+            </div>
+            <div>
+              <div class="source-head">
+                <label class="jira-section-title flush">Code</label>
+                <div class="seg" role="tablist" id="cm-source">
+                  <button type="button" data-src="github" class="${card.local_path ? '' : 'active'}">GitHub</button>
+                  <button type="button" data-src="folder" class="${card.local_path ? 'active' : ''}">Folder on worker</button>
+                </div>
               </div>
-              <div>
-                <label class="jira-section-title">Base branch</label>
-                <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
-                  <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
-                </select>
+              <div class="source-pane" data-src-pane="github" ${card.local_path ? 'hidden' : ''}>
+                <div class="field-row">
+                  <div>
+                    <label class="field-label" for="cm-account">Account</label>
+                    <select class="auth-input" id="cm-account"><option value="">Loading…</option></select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="cm-repo">Repository</label>
+                    <select class="auth-input" id="cm-repo">
+                      <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field-row three">
+                  <div>
+                    <label class="field-label" for="cm-branch">Source branch</label>
+                    <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
+                      <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label" for="cm-work-branch">Branch name <span class="optional">optional</span></label>
+                    <input class="auth-input" id="cm-work-branch" value="${esc(card.github_branch || '')}" placeholder="ai/${esc(card.task_key || 'KAN-1')}-…" spellcheck="false">
+                  </div>
+                  <div>
+                    <label class="field-label" for="cm-target-branch">Target branch</label>
+                    <select class="auth-input" id="cm-target-branch" ${card.github_repo ? '' : 'disabled'}>
+                      <option value="${esc(card.github_target_branch || '')}">${esc(card.github_target_branch || 'Same as source')}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div class="source-pane" data-src-pane="folder" ${card.local_path ? '' : 'hidden'}>
+                <label class="field-label" for="cm-local-path">Folder path</label>
+                <input class="auth-input" id="cm-local-path" value="${esc(card.local_path || '')}" placeholder="/home/user/my-app" spellcheck="false">
+                <div class="field-hint">On the worker picked above. Created if missing; the AI commits its changes there. No GitHub needed.</div>
               </div>
             </div>
             <div class="ai-actions">
               <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
               <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
             </div>
-            <div class="field-hint">Build: the AI changes the code and opens a PR. Plan: the AI splits this card into ordered cards (and creates a repository if none is picked). Add instructions in a comment starting with <code>@ai</code>.</div>
+            <div class="field-hint">Build: the AI changes the code (and opens a PR on GitHub). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with <code>@ai</code>.</div>
           </div>
 
           ${card.github_branch || card.github_pr_url || card.deploy_url ? `
@@ -1161,17 +1203,17 @@ async function openCardModal(cardId) {
 
   // AI Trigger
   setupAiPanel(p, card);
+  const saveAiFields = async ({ needCode }) => {
+    const f = aiFieldsOf(p, card);
+    if (needCode && f.local_path === '' && !f.github_repo) throw new Error('Pick a repository or a folder on a worker first');
+    if (f.local_path && !f.ai_node) throw new Error('Pick the worker that has this folder');
+    if (f.local_path !== undefined && f.local_path !== '' && !f.local_path.startsWith('/') && !f.local_path.startsWith('~')) throw new Error('Use an absolute folder path, like /home/user/my-app');
+    await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify(f) });
+  };
   p.querySelector('#run-ai-btn').onclick = async () => {
     if (!(SERVER_MODE && getToken())) return;
     try {
-      const repoVal = p.querySelector('#cm-repo').value;
-      const branchVal = p.querySelector('#cm-branch').value;
-      if (!repoVal) { showToast('Pick a repository first'); return; }
-      if (repoVal !== (card.github_repo || '') || branchVal !== (card.github_base_branch || '')) {
-        await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify({
-          ...repoFields(repoVal), github_base_branch: branchVal || null,
-        }) });
-      }
+      await saveAiFields({ needCode: true });
       await api(`/api/tasks/${cardId}/ai-runs`, { method: 'POST', body: '{}' });
       showToast('AI run queued for ' + (card.task_key || 'task'));
       openCardModal(cardId);
@@ -1181,10 +1223,7 @@ async function openCardModal(cardId) {
   p.querySelector('#plan-ai-btn').onclick = async () => {
     if (!(SERVER_MODE && getToken())) return;
     try {
-      const repoVal = p.querySelector('#cm-repo').value;
-      if (repoVal !== (card.github_repo || '')) {
-        await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify(repoFields(repoVal)) });
-      }
+      await saveAiFields({ needCode: false });
       await api(`/api/tasks/${cardId}/ai-plan`, { method: 'POST', body: '{}' });
       showToast('AI is planning ' + (card.task_key || 'task'));
       openCardModal(cardId);
@@ -1233,8 +1272,7 @@ async function openCardModal(cardId) {
             description: newDesc,
             priority: newPriority,
             due_date: newDue,
-            ...repoFields(p.querySelector('#cm-repo').value),
-            github_base_branch: p.querySelector('#cm-branch').value || null,
+            ...aiFieldsOf(p, card),
           }),
         });
         closeOverlay();
@@ -1566,26 +1604,149 @@ async function fillBranchSelect(sel, full, current) {
   }
 }
 
+// Workers (Fleet servers + standalone workers) and models, cached briefly.
+let inventoryCache = null;
+async function loadInventory(force) {
+  if (!force && inventoryCache && Date.now() - inventoryCache.at < 15000) return inventoryCache.data;
+  const data = await api('/api/agent/inventory');
+  inventoryCache = { at: Date.now(), data };
+  return data;
+}
+
+function workerRowHtml(n, selected) {
+  const state = !n.online ? 'offline' : (n.working ? 'running' : 'idle');
+  const detail = [n.os && n.arch ? `${n.os}/${n.arch}` : '', n.cpus ? `${n.cpus} CPU` : ''].filter(Boolean).join(' · ');
+  return `<button type="button" class="worker-opt ${selected ? 'active' : ''}" data-node="${esc(n.name)}" aria-pressed="${selected}">
+      <span class="worker-dot ${n.online ? 'on' : ''}"></span>
+      <span class="worker-name">${esc(n.name)}</span>
+      ${detail ? `<span class="worker-meta">${esc(detail)}</span>` : ''}
+      <span class="worker-badges">
+        <span class="wbadge ${n.online ? 'ok' : ''}">${n.online ? 'Online' : 'Offline'}</span>
+        ${n.online ? `<span class="wbadge ${state === 'running' ? 'busy' : ''}">${state === 'running' ? `Running${n.task_key ? ' ' + esc(n.task_key) : ''}` : 'Idle'}</span>` : ''}
+      </span>
+    </button>`;
+}
+
+function modelOptionsHtml(models, current) {
+  const opt = m => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.label && m.label !== m.id ? m.label : m.id.split('/').slice(1).join('/') || m.id)}</option>`;
+  const groups = new Map();
+  for (const m of models) {
+    const g = m.id.includes('/') ? m.id.split('/')[0] : 'other';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  const extra = current && !models.some(m => m.id === current) ? `<option value="${esc(current)}" selected>${esc(current)} (not available now)</option>` : '';
+  return `<option value="" ${current ? '' : 'selected'}>Default (your AI keys, in order)</option>${extra}` +
+    [...groups].map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(opt).join('')}</optgroup>`).join('');
+}
+
+// Fills the card's AI tab. Returns false when the account has no worker yet.
 async function setupAiPanel(p, card) {
   aiPanelTaskId = String(card.id);
   if (!(SERVER_MODE && getToken())) return;
+  loadAiRuns(card.id);
+
+  // Worker + model
+  const picker = p.querySelector('#cm-workers');
+  const modelSel = p.querySelector('#cm-model');
+  let inv = { nodes: [], models: [] };
+  try { inv = await loadInventory(); } catch (e) { picker.innerHTML = `<div class="field-hint">${esc(e.message)}</div>`; }
+  const aiTab = p.querySelector('.card-tab[data-tab="ai"]');
+  if (!inv.nodes.length) {
+    aiTab.disabled = true;
+    aiTab.title = 'Connect a worker first (GitHub & AI → Fleet)';
+    if (cardTab === 'ai') p.querySelector('.card-tab[data-tab="details"]').click();
+  }
+  let node = card.ai_node || '';
+  const drawWorkers = () => {
+    picker.innerHTML = `<button type="button" class="worker-opt ${node ? '' : 'active'}" data-node="" aria-pressed="${!node}">
+        <span class="worker-dot ${inv.nodes.some(n => n.online) ? 'on' : ''}"></span>
+        <span class="worker-name">Any idle worker</span>
+        <span class="worker-meta">the first free one takes it</span>
+      </button>` +
+      inv.nodes.map(n => workerRowHtml(n, n.name === node)).join('') +
+      (node && !inv.nodes.some(n => n.name === node) ? workerRowHtml({ name: node, online: false }, true) : '');
+    picker.querySelectorAll('.worker-opt').forEach(b => { b.onclick = () => { node = b.dataset.node; drawWorkers(); }; });
+  };
+  drawWorkers();
+  picker.getNode = () => node;
+  modelSel.innerHTML = modelOptionsHtml(inv.models, card.ai_model || '');
+
+  // Source: GitHub or a folder on the worker
+  const seg = p.querySelector('#cm-source');
+  seg.querySelectorAll('[data-src]').forEach(b => {
+    b.onclick = () => {
+      if (b.disabled) return;
+      seg.querySelectorAll('[data-src]').forEach(x => x.classList.toggle('active', x === b));
+      p.querySelectorAll('[data-src-pane]').forEach(el => { el.hidden = el.dataset.srcPane !== b.dataset.src; });
+    };
+  });
+
+  // GitHub: account -> repository -> branches
+  const accSel = p.querySelector('#cm-account');
   const repoSel = p.querySelector('#cm-repo');
   const branchSel = p.querySelector('#cm-branch');
-  if (repoSel) {
-    try {
-      const { connected, accounts, repos } = await loadGithubRepos();
-      if (!repos.length) {
-        repoSel.innerHTML = `<option value="">${connected ? 'No repositories in your GitHub accounts' : 'Connect GitHub first (GitHub & AI menu)'}</option>`;
-      } else {
-        repoSel.innerHTML = repoOptionsHtml(accounts, repos, card.github_repo);
+  const targetSel = p.querySelector('#cm-target-branch');
+  try {
+    const { connected, accounts, repos } = await loadGithubRepos();
+    if (!repos.length) {
+      accSel.innerHTML = '<option value="">No GitHub account</option>';
+      accSel.disabled = true;
+      repoSel.innerHTML = `<option value="">${connected ? 'No repositories in your GitHub accounts' : 'Connect GitHub first (GitHub & AI menu)'}</option>`;
+      if (!connected) {
+        const ghBtn = seg.querySelector('[data-src="github"]');
+        ghBtn.disabled = true;
+        ghBtn.title = 'Connect GitHub first (GitHub & AI menu)';
+        seg.querySelector('[data-src="folder"]').click();
       }
-      repoSel.onchange = () => fillBranchSelect(branchSel, repoSel.value, null);
-      fillBranchSelect(branchSel, repoSel.value, card.github_base_branch);
-    } catch (e) {
-      repoSel.innerHTML = `<option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Could not load repositories')}</option>`;
+    } else {
+      const accOf = full => (repos.find(r => r.full_name === full) || {}).account_id;
+      const accList = connected ? accounts : [{ id: '', login: 'Saved repositories' }];
+      accSel.innerHTML = accList.map(a => `<option value="${esc(a.id)}">${connected ? '@' : ''}${esc(a.login)}</option>`).join('');
+      if (card.github_repo && accOf(card.github_repo) != null) accSel.value = String(accOf(card.github_repo));
+      const fillRepos = () => {
+        const mine = connected ? repos.filter(r => String(r.account_id) === accSel.value) : repos;
+        const cur = mine.some(r => r.full_name === repoSel.value) ? repoSel.value : (mine.some(r => r.full_name === card.github_repo) ? card.github_repo : '');
+        repoSel.innerHTML = '<option value="">Pick a repository</option>' +
+          mine.map(r => `<option value="${esc(r.full_name)}" ${r.full_name === cur ? 'selected' : ''}>${esc(r.full_name.split('/')[1] || r.full_name)}</option>`).join('');
+      };
+      const fillBranches = async () => {
+        await fillBranchSelect(branchSel, repoSel.value, card.github_base_branch);
+        targetSel.innerHTML = branchSel.innerHTML.replace(/ selected/g, '');
+        targetSel.insertAdjacentHTML('afterbegin', '<option value="">Same as source</option>');
+        targetSel.value = card.github_target_branch && [...targetSel.options].some(o => o.value === card.github_target_branch) ? card.github_target_branch : '';
+        targetSel.disabled = branchSel.disabled;
+      };
+      accSel.onchange = () => { fillRepos(); fillBranches(); };
+      repoSel.onchange = fillBranches;
+      fillRepos();
+      fillBranches();
     }
+  } catch (e) {
+    repoSel.innerHTML = `<option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Could not load repositories')}</option>`;
   }
-  loadAiRuns(card.id);
+}
+
+// The AI tab's choices as task fields to PATCH (worker, model, code source).
+function aiFieldsOf(p, card) {
+  const picker = p.querySelector('#cm-workers');
+  const folder = p.querySelector('#cm-source [data-src="folder"]').classList.contains('active');
+  const f = {
+    ai_node: picker.getNode ? picker.getNode() : (card.ai_node || ''),
+    ai_model: p.querySelector('#cm-model').value,
+  };
+  if (folder) {
+    f.local_path = p.querySelector('#cm-local-path').value.trim();
+    return f;
+  }
+  f.local_path = '';
+  const repoVal = p.querySelector('#cm-repo').value;
+  Object.assign(f, repoFields(repoVal));
+  f.github_base_branch = p.querySelector('#cm-branch').value || null;
+  f.github_target_branch = p.querySelector('#cm-target-branch').value;
+  const wb = p.querySelector('#cm-work-branch').value.trim();
+  if (wb !== (card.github_branch || '')) f.github_branch = wb || null;
+  return f;
 }
 
 function planLinksHtml(card) {
@@ -1689,7 +1850,9 @@ async function openAiSettings() {
   const b = board();
   let workers = [], gh = { configured: false, connected: false }, fleet = { configured: false };
   try {
-    [{ workers }, gh, fleet] = await Promise.all([api('/api/agent/workers'), api('/api/github/account'), api('/api/fleet')]);
+    let inv;
+    [inv, gh, fleet] = await Promise.all([loadInventory(true), api('/api/github/account'), api('/api/fleet')]);
+    workers = inv.nodes;
   } catch (e) { showToast(e.message); return; }
   const online = workers.filter(w => w.online).length;
 
@@ -1748,15 +1911,9 @@ async function openAiSettings() {
 
       <section>
         <h4 class="settings-h">Worker <span class="settings-h-sub">${online} online</span></h4>
-        ${workers.length ? `<div class="ai-list">${workers.map(w => `
-            <div class="ai-list-row">
-              <div><span class="worker-dot ${w.online ? 'on' : ''}"></span><strong>${esc(w.name)}</strong> <span class="ai-sub">${esc(w.hostname || '')}</span>
-                <div class="ai-sub">${esc((w.providers || []).join(' → '))}</div>
-              </div>
-              <span class="ai-sub">${w.online ? esc(w.status) + (w.current_run_id && w.status === 'RUNNING' ? ' #' + w.current_run_id : '') : 'offline · ' + esc(fmtTime(w.last_seen_at))}</span>
-            </div>`).join('')}</div>`
+        ${workers.length ? `<div class="worker-picker static">${workers.map(w => workerRowHtml(w, false)).join('')}</div>`
           : fleet.connected
-            ? `<p class="settings-p">Fleet is connected but hasn't picked up a card yet. It shows up here as <strong>fleet</strong> once it does. That needs at least one online server and one AI key on <a href="${esc(fleet.url)}/app" target="_blank" rel="noopener">your Fleet page</a>.</p>`
+            ? `<p class="settings-p">Fleet is connected but has not reported a server yet. Add a server and an AI key on <a href="${esc(fleet.url)}/app" target="_blank" rel="noopener">your Fleet page</a>; it shows up here within a minute.</p>`
             : `<p class="settings-p">No workers yet. ${fleet.configured ? 'Connect to Fleet above, or run' : 'Run'} <code>python worker/worker.py --config worker.toml</code> on a server of your own (see worker/README.md).</p>`}
       </section>
 

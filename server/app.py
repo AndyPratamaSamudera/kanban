@@ -284,9 +284,9 @@ class KanbanHandler(BaseHTTPRequestHandler):
         # 3. Authenticated routes
         user = get_authenticated_user(self.headers.get("Authorization", ""))
         if user.get("scope") == "worker" and not (
-            section == "agent" and len(parts) > 1 and parts[1] in ("claim", "runs", "projects", "answers", "whoami")
+            section == "agent" and len(parts) > 1 and parts[1] in ("claim", "runs", "projects", "answers", "whoami", "inventory")
         ):
-            raise ApiError(403, "Worker tokens can only call worker endpoints (/api/agent/claim, /api/agent/runs/*, /api/agent/projects, /api/agent/answers, /api/agent/whoami)")
+            raise ApiError(403, "Worker tokens can only call worker endpoints (/api/agent/claim, /api/agent/runs/*, /api/agent/projects, /api/agent/answers, /api/agent/whoami, /api/agent/inventory)")
 
         # Fleet link: GET /api/fleet, POST /api/fleet/codes, DELETE /api/fleet
         if section == "fleet":
@@ -512,6 +512,12 @@ class KanbanHandler(BaseHTTPRequestHandler):
             # GET /api/agent/whoami: the account behind a worker token (for Fleet)
             if len(parts) == 2 and parts[1] == "whoami" and method == "GET" and user.get("scope") == "worker":
                 return self.send_json(200, fleet_api.whoami(user))
+            # Inventory: Fleet POSTs its servers and models; the AI tab GETs them
+            if len(parts) == 2 and parts[1] == "inventory":
+                if method == "POST" and user.get("scope") == "worker":
+                    return self.send_json(200, agent_api.report_inventory(user, parse_json_body(self)))
+                if method == "GET":
+                    return self.send_json(200, agent_api.get_inventory(user))
             # GET /api/agent/workers
             if len(parts) == 2 and parts[1] == "workers" and method == "GET":
                 return self.send_json(200, agent_api.list_workers(user))

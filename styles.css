@@ -764,6 +764,40 @@ select.auth-input {
 .card-tab .ico { opacity: .8; }
 .tab-badge { font-size: 10.5px; padding: 1px 6px; margin-left: 2px; }
 .tab-badge.ai-IDLE { display: none; }
+.field-row.three { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.field-row .field-label { display: block; margin-bottom: 4px; }
+.optional { color: var(--dim); font-weight: 400; }
+.source-pane { display: flex; flex-direction: column; gap: 10px; }
+.source-pane[hidden] { display: none; }
+.source-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+
+/* Segmented control (GitHub | Folder on worker) */
+.seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); }
+.seg button { border: 0; background: none; padding: 4px 10px; font-size: 12.5px; border-radius: 4px; color: var(--muted); }
+.seg button:hover:not(:disabled) { color: var(--text); background: none; }
+.seg button.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Worker picker: one row per worker with online/offline and running/idle */
+.worker-picker { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.worker-opt {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 8px 12px; border: 0; border-radius: 0; background: none; color: var(--text);
+  border-top: 1px solid var(--line-soft); transition: background 140ms;
+}
+.worker-opt:first-child { border-top: 0; }
+.worker-opt:hover { background: var(--hover); }
+.worker-opt.active { background: var(--accent-soft); }
+.worker-opt .worker-dot { margin-right: 0; flex-shrink: 0; }
+.worker-name { font-size: 13px; font-weight: 600; }
+.worker-meta { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.worker-badges { margin-left: auto; display: flex; gap: 6px; }
+.wbadge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; background: var(--sunken); color: var(--muted); }
+.wbadge.ok { background: var(--accent-soft); color: var(--accent); }
+.wbadge.busy { background: var(--info-soft); color: var(--info); }
+.worker-opt.active .wbadge { background: var(--surface); }
+.worker-picker.static .worker-opt { cursor: default; }
+.worker-picker.static .worker-opt:hover { background: none; }
 
 .jira-section-title {
   display: block;

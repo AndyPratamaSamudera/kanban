@@ -299,10 +299,15 @@ def enqueue_agent_run(user, task_id, raise_errors=True, instruction_override=Non
         repo = _resolve_repo(task, ws["id"]) if task.get("github_repo") else None
         if not has_account and not (repo and repo.get("token_encrypted")):
             return fail(400, "AI planning needs Login with GitHub (to create a new repo)")
+    elif task.get("local_path"):
+        # A folder on one worker instead of GitHub: no repo, no token, no PR.
+        if not task.get("ai_node"):
+            return fail(400, "Pick the worker that has this folder")
+        repo = None
     else:
         repo = _resolve_repo(task, ws["id"])
         if not repo:
-            return fail(400, "Task is not linked to a GitHub repo (set it in the task details or AI settings)")
+            return fail(400, "Pick a repository or a folder on a worker first")
         if not repo.get("token_encrypted") and not has_account:
             return fail(400, f"Repo {repo['owner']}/{repo['name']} has no GitHub token (add a token or use Login with GitHub)")
 
@@ -383,6 +388,71 @@ def list_task_runs(user, task_id):
             (runs[0]["id"],),
         )
     return {"runs": runs}
+
+
+def _clip(v, n):
+    return str(v or "")[:n]
+
+
+def report_inventory(user, body):
+    """Fleet reports its servers and the models the account can use (every ~30 s)."""
+    ws = _workspace(user)
+    nodes = []
+    for n in (body.get("nodes") or [])[:50]:
+        if not isinstance(n, dict) or not n.get("name"):
+            continue
+        nodes.append({
+            "name": _clip(n.get("name"), 100),
+            "online": bool(n.get("online")),
+            "working": bool(n.get("working")),
+            "task_key": _clip(n.get("task_key"), 50),
+            "os": _clip(n.get("os"), 30),
+            "arch": _clip(n.get("arch"), 30),
+            "cpus": int(n.get("cpus") or 0),
+            "tailscale_ip": _clip(n.get("tailscale_ip"), 64),
+        })
+    models = []
+    for m in (body.get("models") or [])[:300]:
+        if isinstance(m, dict) and m.get("id"):
+            models.append({"id": _clip(m.get("id"), 200), "label": _clip(m.get("label") or m.get("id"), 200)})
+    execute(
+        """INSERT INTO agent_inventory (workspace_id, nodes, models, updated_at)
+           VALUES (%s, %s::jsonb, %s::jsonb, NOW())
+           ON CONFLICT (workspace_id) DO UPDATE
+             SET nodes = EXCLUDED.nodes, models = EXCLUDED.models, updated_at = NOW();""",
+        (ws["id"], json.dumps(nodes), json.dumps(models)),
+    )
+    return {"ok": True}
+
+
+def get_inventory(user):
+    """Workers and models for the card's AI tab: Fleet servers plus standalone workers."""
+    ws = _workspace(user)
+    row = query(
+        """SELECT nodes, models, (updated_at > NOW() - INTERVAL '2 minutes') AS fresh
+           FROM agent_inventory WHERE workspace_id = %s;""",
+        (ws["id"],),
+        one=True,
+    )
+    nodes, models = [], []
+    if row:
+        models = row["models"] or []
+        for n in row["nodes"] or []:
+            if not row["fresh"]:  # Fleet stopped reporting: nothing is known to be online
+                n = {**n, "online": False, "working": False, "task_key": ""}
+            nodes.append({**n, "kind": "fleet"})
+    # worker/worker.py instances (not Fleet itself, whose servers are listed above)
+    for w in query(
+        """SELECT name, hostname, providers, status, (last_seen_at > NOW() - INTERVAL '2 minutes') AS online
+           FROM agent_workers WHERE workspace_id = %s AND name <> 'fleet' ORDER BY name;""",
+        (ws["id"],),
+    ):
+        nodes.append({"name": w["name"], "online": bool(w["online"]), "working": w["status"] == "RUNNING",
+                      "task_key": "", "kind": "worker"})
+        for prov in w.get("providers") or []:
+            if isinstance(prov, str) and not any(m["id"] == prov for m in models):
+                models.append({"id": prov, "label": prov})
+    return {"nodes": nodes, "models": models}
 
 
 def list_workers(user):
@@ -476,7 +546,8 @@ def claim_run(user, body):
         from server import github_oauth
 
         token = github_oauth.account_token_for(run.get("created_by"), ws["id"])
-    if not task or (not repo and run.get("kind") != "plan") or not token:
+    local = bool(task and not repo and run.get("kind") != "plan" and task.get("local_path"))
+    if not task or (not local and ((not repo and run.get("kind") != "plan") or not token)):
         reason = "No GitHub token (neither on the repo nor a GitHub account)" if task and (repo or run.get("kind") == "plan") else "Task or repo is gone"
         execute(
             "UPDATE agent_runs SET status = 'FAILED', error_message = %s, finished_at = NOW() WHERE id = %s;",
@@ -510,6 +581,7 @@ def claim_run(user, body):
             "attempt": run["attempt"],
             "instruction": run["instruction"] or "",
             "branch": branch,
+            "model": task.get("ai_model") or "",
             "task": {
                 "id": task["id"],
                 "key": task["task_key"],
@@ -520,6 +592,7 @@ def claim_run(user, body):
                 "recent_comments": list(reversed(history)),
                 "pr_number": task.get("github_pr_number"),
                 "fleet_meta": task.get("fleet_meta") or {},
+                "ai_node": task.get("ai_node") or "",
             },
             "repo": {
                 "owner": repo["owner"] if repo else "",
@@ -527,6 +600,8 @@ def claim_run(user, body):
                 "default_branch": task.get("github_base_branch") or (repo["default_branch"] if repo else "main"),
                 "test_command": repo.get("test_command") if repo else None,
                 "token": token,
+                "target_branch": task.get("github_target_branch") or "",
+                "local_path": (task.get("local_path") or "") if local else "",
             },
         }
     }
@@ -601,6 +676,13 @@ def complete_run(user, run_id, body):
          deploy_url, deploy_status, run_id),
     )
     _upsert_worker(ws["id"], body, "IDLE")
+    if body.get("node"):
+        # Remember the server that wrote the code: previews run there.
+        execute(
+            """UPDATE tasks SET fleet_meta = COALESCE(fleet_meta, '{}'::jsonb) || jsonb_build_object('node', %s::text)
+               WHERE id = %s;""",
+            (str(body["node"])[:100], run["task_id"]),
+        )
 
     if merged:
         _finish_merged(user, run, model, body, summary, pr_url, pr_number, deploy_url, deploy_status)
@@ -610,10 +692,15 @@ def complete_run(user, run_id, body):
             ", github_branch = %s, github_pr_url = %s, github_pr_number = %s",
             (branch, pr_url, pr_number),
         )
-        msg = f"🤖 Selesai ({model} via {body.get('worker') or 'worker'}).\n"
+        node = str(body.get("node") or body.get("worker") or "worker")[:100]
+        local_path = str(body.get("local_path") or "").strip()
+        msg = f"🤖 Done ({model} on {node}).\n"
         if pr_url:
             msg += f"Pull Request: {pr_url}\n"
-        msg += f"Branch: {branch}\n"
+        if local_path:
+            msg += f"Changes committed in {local_path} on {node}.\n"
+        elif branch:
+            msg += f"Branch: {branch}\n"
         if summary:
             msg += f"\n{summary[-3000:]}"
         _add_ai_comment(run["task_id"], msg)
