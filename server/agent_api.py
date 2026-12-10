@@ -62,6 +62,14 @@ def _workspace(user):
     return get_user_workspace(user["id"])
 
 
+_ATT_IMG = re.compile(r"!\[([^\]]*)\]\(att:\d+\)")
+
+
+def _ai_text(content):
+    """Comment text for the AI: images pasted in comments become [image: name]."""
+    return _ATT_IMG.sub(lambda m: f"[image: {m.group(1) or 'image'}]", content or "")
+
+
 def _slug(text, maxlen=40):
     s = re.sub(r"[^a-zA-Z0-9]+", "-", (text or "").lower()).strip("-")
     return s[:maxlen].strip("-") or "task"
@@ -272,7 +280,7 @@ def _collect_instruction(task_id):
         return "", since
     tagged = [r for r in rows if r["content"].lstrip().lower().startswith("@ai")]
     use = tagged or rows
-    text = "\n\n".join(re.sub(r"^\s*@ai\b[:\s]*", "", r["content"], flags=re.I).strip() for r in use)
+    text = "\n\n".join(re.sub(r"^\s*@ai\b[:\s]*", "", _ai_text(r["content"]), flags=re.I).strip() for r in use)
     return text, rows[-1]["id"]
 
 
@@ -603,7 +611,7 @@ def claim_run(user, body):
                 "description": task["description"] or "",
                 "acceptance_criteria": task["acceptance_criteria"] or "",
                 "subtasks": subtasks,
-                "recent_comments": list(reversed(history)),
+                "recent_comments": [{**h, "content": _ai_text(h["content"])} for h in reversed(history)],
                 "pr_number": task.get("github_pr_number"),
                 "fleet_meta": task.get("fleet_meta") or {},
                 "ai_node": task.get("ai_node") or "",
@@ -945,7 +953,7 @@ def maybe_resume_on_comment(user, task_id, comment_id):
     if not run or run["status"] != "WAITING_USER":
         return None
     answer = query("SELECT content FROM comments WHERE id = %s;", (comment_id,), one=True)
-    text = re.sub(r"^\s*@ai\b[:\s]*", "", (answer or {}).get("content") or "", flags=re.I).strip()
+    text = re.sub(r"^\s*@ai\b[:\s]*", "", _ai_text((answer or {}).get("content")), flags=re.I).strip()
     parts = []
     if (run["instruction"] or "").strip():
         parts.append(run["instruction"].strip())

@@ -599,6 +599,16 @@ const ICONS = {
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-5-5-9 8.5"/>',
+  send: '<path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z"/>',
+  bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>',
+  italic: '<path d="M14 5h-4M14 19h-4M14.5 5 9.5 19"/>',
+  code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6"/><circle cx="4.5" cy="12" r=".6"/><circle cx="4.5" cy="18" r=".6"/>',
+  quote: '<path d="M5 18v-5a6 6 0 0 1 4-5.5M5 13h4v5H5zM14 18v-5a6 6 0 0 1 4-5.5M14 13h4v5h-4z"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.4"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
+  move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   gh: '<path d="M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
 };
 function ico(name, size = 14) {
@@ -610,40 +620,229 @@ const PREVIEW_LABEL = { QUEUED: 'Queued', STARTING: 'Starting', LIVE: 'Live', ST
 
 // Turns http(s) links in already-escaped text into links (the PR link the AI posts).
 function linkify(html) {
-  return html.replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+  return html.replace(/(^|[\s(>])(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, (m, pre, u) => `${pre}<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+}
+
+// A small, safe Markdown subset for comments: everything is escaped first,
+// then **bold**, *italic*, `code`, ```blocks```, [links](https://…), - lists,
+// 1. lists, > quotes, and images: ![name](att:ID) resolves through files
+// (the card's comment images: id -> {url}), ![…](upload:N) is an upload in progress.
+function md(src, files = {}) {
+  const codeBlocks = [];
+  let text = String(src || '').replace(/\r\n?/g, '\n')
+    .replace(/```[^\n`]*\n([\s\S]*?)(?:```|$)/g, (_, code) => { codeBlocks.push(code.replace(/\n$/, '')); return `\u0000B${codeBlocks.length - 1}\u0000`; });
+  const inline = line => {
+    const codes = [];
+    let h = esc(line).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000C${codes.length - 1}\u0000`; });
+    h = h.replace(/!\[([^\]]*)\]\((att:\d+|upload:\d+|https:\/\/[^\s)]+)\)/g, (m, alt, ref) => {
+      if (ref.startsWith('upload:')) return `<span class="md-uploading">${ico('image')} Uploading ${alt.replace(/^uploading\s*/, '')}…</span>`;
+      const url = ref.startsWith('att:') ? esc((files[ref.slice(4)] || {}).url || '') : ref;
+      if (!url) return `<span class="md-uploading">${ico('image')} ${alt || 'image'}</span>`;
+      return `<a class="md-img" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${alt}" loading="lazy"></a>`;
+    });
+    h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    h = linkify(h);
+    h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<em>$2</em>');
+    return h.replace(/\u0000C(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+  };
+  const out = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i];
+    const block = l.match(/^\u0000B(\d+)\u0000$/);
+    if (block) { out.push(`<pre><code>${esc(codeBlocks[block[1]])}</code></pre>`); i++; continue; }
+    const kinds = [[/^\s*[-*]\s+/, 'ul'], [/^\s*\d+[.)]\s+/, 'ol'], [/^\s*>\s?/, 'blockquote']];
+    const kind = kinds.find(([re]) => re.test(l));
+    if (kind) {
+      const [re, tag] = kind, items = [];
+      while (i < lines.length && re.test(lines[i])) items.push(inline(lines[i++].replace(re, '')));
+      out.push(tag === 'blockquote' ? `<blockquote>${items.join('<br>')}</blockquote>` : `<${tag}>${items.map(x => `<li>${x}</li>`).join('')}</${tag}>`);
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && !/^\u0000B\d+\u0000$/.test(lines[i]) && !kinds.some(([re]) => re.test(lines[i]))) para.push(lines[i++]);
+    const body = para.join('\n').replace(/^\n+|\n+$/g, '');
+    if (body) out.push(`<p>${body.split('\n').map(inline).join('<br>')}</p>`);
+  }
+  return out.join('').replace(/\u0000B(\d+)\u0000/g, (_, n) => `<pre><code>${esc(codeBlocks[n])}</code></pre>`);
 }
 
 // Comments as a chat: yours on the right, the AI and other people on the left.
-// A name shows when the author changes; a day line when the day changes.
-function commentsHtml(comments) {
-  if (!comments.length) return '<div class="chat-empty">No comments yet. Start one with <code>@ai</code> to instruct the AI.</div>';
+// A name shows when the author changes; a day line when the day changes. The
+// card's moves between columns show in between as a thin divider.
+function commentsHtml(comments, activity = [], files = {}) {
+  if (!comments.length && !activity.length) return '<div class="chat-empty">No comments yet. Start one with <code>@ai</code> to instruct the AI.</div>';
   const meId = String((getUser() || {}).id ?? '');
+  const items = [...comments.map(c => ({ c, at: new Date(c.created_at) })), ...activity.map(a => ({ a, at: new Date(a.created_at) }))]
+    .sort((x, y) => x.at - y.at);
   let prevAuthor = '', prevDay = '';
-  return comments.map(cm => {
-    const isAi = cm.author_type === 'AI';
-    const mine = !isAi && meId !== '' && String(cm.user_id ?? '') === meId;
-    const author = isAi ? 'ai' : `u${cm.user_id ?? cm.user_name ?? ''}`;
-    const at = new Date(cm.created_at);
+  return items.map(({ c: cm, a, at }) => {
     const day = at.toDateString();
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     let out = '';
     if (day !== prevDay) {
       const label = day === new Date().toDateString() ? 'Today' : at.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
       out += `<div class="chat-day"><span>${esc(label)}</span></div>`;
       prevAuthor = '';
+      prevDay = day;
     }
+    if (a) {
+      prevAuthor = '';
+      const what = a.from_column
+        ? `Moved from <b>${esc(a.from_column)}</b> to <b>${esc(a.to_column)}</b>`
+        : `Moved to <b>${esc(a.to_column)}</b>`;
+      return out + `<div class="chat-event" title="${esc((a.user_name || 'Someone') + ' · ' + at.toLocaleString())}"><span>${ico('move', 12)} ${what} · ${time}</span></div>`;
+    }
+    const isAi = cm.author_type === 'AI';
+    const mine = !isAi && meId !== '' && String(cm.user_id ?? '') === meId;
+    const author = isAi ? 'ai' : `u${cm.user_id ?? cm.user_name ?? ''}`;
     const cont = author === prevAuthor; // same author again: tighter, no name
     const showName = !mine && !cont;
-    prevAuthor = author; prevDay = day;
+    prevAuthor = author;
     const name = isAi ? 'AI Agent' : (cm.user_name || 'User');
     return out + `
     <div class="chat-msg ${mine ? 'mine' : 'theirs'}${isAi ? ' ai' : ''}${cont ? ' cont' : ''}">
       ${showName ? `<div class="chat-name">${esc(name)}</div>` : ''}
       <div class="chat-bubble">
-        <div class="chat-text">${linkify(esc(cm.content))}</div>
-        <div class="chat-time">${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+        <div class="chat-text md">${md(cm.content, files)}</div>
+        <div class="chat-time">${time}</div>
       </div>
     </div>`;
   }).join('');
+}
+
+let commentFiles = {}; // the open card's comment images: id -> {url, name}
+
+// The comment editor: Markdown with a toolbar, images by button, paste or drop
+// (uploaded right away), Enter for a new line, the send button (or Ctrl+Enter) sends.
+function setupComposer(p, cardId) {
+  const ta = p.querySelector('#new-comment-input');
+  const send = p.querySelector('#new-comment-btn');
+  const status = p.querySelector('#cm-status');
+  const preview = p.querySelector('#cm-preview');
+  const previewBtn = p.querySelector('#cm-preview-btn');
+  const fileIn = p.querySelector('#cm-image-input');
+  const local = {}; // upload:N -> object URL, shown in the preview while uploading
+  let uploading = 0, seq = 0;
+  const defaultStatus = status.textContent;
+  const sync = () => {
+    send.disabled = uploading > 0 || !ta.value.trim();
+    status.textContent = uploading ? `Uploading ${uploading} image${uploading > 1 ? 's' : ''}…` : defaultStatus;
+    if (!preview.hidden) preview.innerHTML = md(ta.value, { ...commentFiles }) || '<p class="dim">Nothing to preview</p>';
+  };
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; };
+  // Insert through the editing commands so Ctrl+Z still works.
+  const insert = (text, selFrom, selTo) => {
+    ta.focus();
+    const start = ta.selectionStart;
+    if (!document.execCommand('insertText', false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+    if (selFrom != null) ta.setSelectionRange(start + selFrom, start + selTo);
+    fit(); sync();
+  };
+  const wrap = (before, after, placeholder) => {
+    const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd) || placeholder;
+    insert(before + sel + after, before.length, before.length + sel.length);
+  };
+  const prefixLines = prefix => {
+    const v = ta.value;
+    const from = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+    let to = v.indexOf('\n', ta.selectionEnd); if (to < 0) to = v.length;
+    ta.setSelectionRange(from, to);
+    const block = v.slice(from, to) || '';
+    insert(block.split('\n').map(l => prefix + l).join('\n'));
+  };
+  const ops = {
+    bold: () => wrap('**', '**', 'bold text'),
+    italic: () => wrap('*', '*', 'italic text'),
+    code: () => {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel.includes('\n')) insert('```\n' + sel + '\n```');
+      else wrap('`', '`', 'code');
+    },
+    link: () => {
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd) || 'text';
+      insert(`[${sel}](https://)`, sel.length + 3, sel.length + 11);
+    },
+    list: () => prefixLines('- '),
+    quote: () => prefixLines('> '),
+  };
+  p.querySelectorAll('[data-md]').forEach(b => { b.onclick = () => ops[b.dataset.md](); });
+
+  const upload = async file => {
+    if (!file || !file.type.startsWith('image/')) { showToast('Only images can be added to a comment'); return; }
+    if (file.size > 10 * 1024 * 1024) { showToast('Images can be 10 MB at most'); return; }
+    const n = ++seq;
+    const name = (file.name || 'image').replace(/[\[\]()]/g, '').slice(0, 60) || 'image';
+    const token = `![uploading ${name}](upload:${n})`;
+    local[n] = URL.createObjectURL(file);
+    insert((ta.value && !ta.value.endsWith('\n') ? '\n' : '') + token + '\n');
+    uploading++; sync();
+    try {
+      const fd = new FormData();
+      fd.append('file', file, file.name || 'image.png');
+      const res = await fetch(`/api/tasks/${cardId}/attachments?kind=comment`, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + getToken() }, body: fd,
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'Upload failed');
+      const att = j.attachment;
+      commentFiles[String(att.id)] = { url: att.file_url || att.url_or_key, name };
+      ta.value = ta.value.replace(token, `![${name}](att:${att.id})`);
+    } catch (e) {
+      ta.value = ta.value.replace(token + '\n', '').replace(token, '');
+      showToast(e.message);
+    } finally {
+      URL.revokeObjectURL(local[n]); delete local[n];
+      uploading--; fit(); sync();
+    }
+  };
+  p.querySelector('#cm-image-btn').onclick = () => fileIn.click();
+  fileIn.onchange = () => { [...fileIn.files].forEach(upload); fileIn.value = ''; };
+  ta.addEventListener('paste', e => {
+    const imgs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+    if (imgs.length) { e.preventDefault(); imgs.forEach(upload); }
+  });
+  const composer = p.querySelector('#cm-composer');
+  composer.addEventListener('dragover', e => { if ([...e.dataTransfer.items].some(i => i.kind === 'file')) { e.preventDefault(); composer.classList.add('drop'); } });
+  composer.addEventListener('dragleave', e => { if (!composer.contains(e.relatedTarget)) composer.classList.remove('drop'); });
+  composer.addEventListener('drop', e => {
+    composer.classList.remove('drop');
+    const imgs = [...e.dataTransfer.files].filter(f => f.type.startsWith('image/'));
+    if (imgs.length) { e.preventDefault(); imgs.forEach(upload); }
+  });
+
+  previewBtn.onclick = () => {
+    preview.hidden = !preview.hidden;
+    ta.hidden = !preview.hidden;
+    previewBtn.setAttribute('aria-pressed', String(!preview.hidden));
+    previewBtn.classList.toggle('on', !preview.hidden);
+    sync();
+    if (preview.hidden) ta.focus();
+  };
+
+  ta.addEventListener('input', () => { fit(); sync(); });
+  ta.addEventListener('keydown', e => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key === 'Enter') { e.preventDefault(); send.click(); return; }
+    if (mod && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); ops.bold(); }
+    if (mod && (e.key === 'i' || e.key === 'I')) { e.preventDefault(); ops.italic(); }
+  });
+  send.onclick = async () => {
+    const val = ta.value.trim();
+    if (!val || send.disabled || !(SERVER_MODE && getToken())) return;
+    send.disabled = true;
+    try {
+      await api(`/api/tasks/${cardId}/comments`, { method: 'POST', body: JSON.stringify({ content: val }) });
+      ta.value = '';
+      if (!preview.hidden) previewBtn.click();
+      fit();
+      await refreshComments({ task_id: cardId });
+      const list = p.querySelector('#cm-comments');
+      list.scrollTop = list.scrollHeight;
+    } catch (e) { showToast(e.message); }
+    sync();
+  };
+  sync();
 }
 
 // Live comments (AI questions, your answers) without reopening the card
@@ -651,9 +850,10 @@ async function refreshComments(payload) {
   const list = document.getElementById('cm-comments');
   if (!payload || !list || String(list.dataset.taskId) !== String(payload.task_id)) return;
   try {
-    const { comments } = await api(`/api/tasks/${payload.task_id}/comments`);
+    const { comments, activity, files } = await api(`/api/tasks/${payload.task_id}/comments`);
     const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 20;
-    list.innerHTML = commentsHtml(comments || []);
+    commentFiles = files || {};
+    list.innerHTML = commentsHtml(comments || [], activity || [], commentFiles);
     if (atBottom) list.scrollTop = list.scrollHeight;
     const count = document.getElementById('cm-count');
     if (count) count.textContent = (comments || []).length || '';
@@ -944,12 +1144,27 @@ async function openCardModal(cardId) {
 
         </div>
         <div class="card-pane chat-pane" data-pane="comments" ${cardTab === 'comments' ? '' : 'hidden'}>
-          <div class="chat-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments)}</div>
-          <div class="chat-composer">
-            <textarea class="auth-input" id="new-comment-input" rows="1" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… (start with @ai to instruct the AI)'}"></textarea>
-            <button class="ghost small" id="new-comment-btn">Send</button>
+          <div class="chat-list" id="cm-comments" data-task-id="${esc(card.id)}">${commentsHtml(comments, card.activity || [], card.files || {})}</div>
+          <div class="composer" id="cm-composer">
+            <div class="composer-tools" role="toolbar" aria-label="Formatting">
+              <button type="button" class="tool" data-md="bold" title="Bold (Ctrl+B)" aria-label="Bold">${ico('bold', 15)}</button>
+              <button type="button" class="tool" data-md="italic" title="Italic (Ctrl+I)" aria-label="Italic">${ico('italic', 15)}</button>
+              <button type="button" class="tool" data-md="code" title="Code" aria-label="Code">${ico('code', 15)}</button>
+              <button type="button" class="tool" data-md="link" title="Link" aria-label="Link">${ico('link', 15)}</button>
+              <button type="button" class="tool" data-md="list" title="List" aria-label="List">${ico('list', 15)}</button>
+              <button type="button" class="tool" data-md="quote" title="Quote" aria-label="Quote">${ico('quote', 15)}</button>
+              <button type="button" class="tool" id="cm-image-btn" title="Add an image (or paste / drop one)" aria-label="Add an image">${ico('image', 15)}</button>
+              <span class="tools-gap"></span>
+              <button type="button" class="tool" id="cm-preview-btn" title="Preview" aria-label="Preview" aria-pressed="false">${ico('eye', 15)}</button>
+            </div>
+            <textarea id="new-comment-input" rows="2" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… start with @ai to instruct the AI'}"></textarea>
+            <div class="composer-preview chat-text md" id="cm-preview" hidden></div>
+            <div class="composer-foot">
+              <span class="composer-status" id="cm-status">Markdown · Ctrl+Enter sends</span>
+              <button type="button" class="send-btn" id="new-comment-btn" title="Send" aria-label="Send" disabled>${ico('send', 16)}</button>
+            </div>
+            <input type="file" id="cm-image-input" accept="image/*" multiple hidden>
           </div>
-          <div class="chat-hint">Enter to send, Shift+Enter for a new line</div>
         </div>
         <div class="card-pane" data-pane="ai" ${cardTab === 'ai' ? '' : 'hidden'}>
           <div class="ai-box">
@@ -1223,28 +1438,8 @@ async function openCardModal(cardId) {
   p.querySelectorAll('.card-tab').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
   if (cardTab === 'comments') requestAnimationFrame(toBottom);
 
-  // Add Comment: Enter sends, Shift+Enter adds a line; the box grows with the text
-  const commentInput = p.querySelector('#new-comment-input');
-  const commentBtn = p.querySelector('#new-comment-btn');
-  const fit = () => { commentInput.style.height = 'auto'; commentInput.style.height = Math.min(commentInput.scrollHeight, 160) + 'px'; };
-  commentInput.addEventListener('input', fit);
-  commentInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); commentBtn.click(); }
-  });
-  commentBtn.onclick = async () => {
-    const val = commentInput.value.trim();
-    if (!val || commentBtn.disabled) return;
-    if (SERVER_MODE && getToken()) {
-      commentBtn.disabled = true;
-      try {
-        await api(`/api/tasks/${cardId}/comments`, {
-          method: 'POST',
-          body: JSON.stringify({ content: val }),
-        });
-        openCardModal(cardId);
-      } catch (e) { alert(e.message); commentBtn.disabled = false; }
-    }
-  };
+  commentFiles = card.files || {};
+  setupComposer(p, cardId);
 
   // AI Trigger
   setupAiPanel(p, card);
@@ -1709,6 +1904,7 @@ async function setupAiPanel(p, card) {
   const modelSel = p.querySelector('#cm-model');
   let inv = { nodes: [], models: [] };
   try { inv = await loadInventory(); } catch (e) { picker.innerHTML = `<div class="field-hint">${esc(e.message)}</div>`; }
+  inv = { ...inv, nodes: (inv && inv.nodes) || [], models: (inv && inv.models) || [] };
   const aiTab = p.querySelector('.card-tab[data-tab="ai"]');
   if (!inv.nodes.length) {
     aiTab.disabled = true;

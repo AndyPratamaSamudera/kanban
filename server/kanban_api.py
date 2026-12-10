@@ -146,7 +146,7 @@ def get_board_full(board_id, workspace_id):
             att_rows = query(
                 """SELECT id, task_id, name, storage_type, url_or_key, mime_type, file_size, position
                    FROM attachments
-                   WHERE task_id = ANY(%s)
+                   WHERE task_id = ANY(%s) AND kind = 'CARD'
                    ORDER BY position ASC;""",
                 (task_ids,),
             )
@@ -238,12 +238,16 @@ def move_task(user, body):
         raise ApiError(404, "Task not found")
 
     target_col = query(
-        "SELECT id, board_id FROM board_columns WHERE id = %s;",
-        (target_column_id,),
+        """SELECT bc.id, bc.board_id, bc.name FROM board_columns bc
+           JOIN boards b ON b.id = bc.board_id
+           WHERE bc.id = %s AND b.workspace_id = %s;""",
+        (target_column_id, ws["id"]),
         one=True,
     )
     if not target_col:
         raise ApiError(404, "Target column not found")
+    from_col = query("SELECT id, name FROM board_columns WHERE id = %s;", (task["column_id"],), one=True)
+    column_changed = str(task["column_id"]) != str(target_column_id)
 
     with transaction() as cur:
         # Move task to new column & position
@@ -266,12 +270,17 @@ def move_task(user, body):
                WHERE t.id = ordered.id;""",
             (target_column_id,),
         )
-        # Log activity
-        cur.execute(
-            """INSERT INTO activity_logs (task_id, user_id, action, details)
-               VALUES (%s, %s, 'MOVED', %s::jsonb);""",
-            (task_id, user["id"], f'{{"to_column_id": {target_column_id}, "position": {new_position}}}'),
-        )
+        # History (shown in the card's comments): only a change of column, with
+        # the column names as they were at the time.
+        if column_changed:
+            cur.execute(
+                """INSERT INTO activity_logs (task_id, user_id, action, details)
+                   VALUES (%s, %s, 'MOVED', %s::jsonb);""",
+                (task_id, user["id"], json.dumps({
+                    "from_column_id": task["column_id"], "from_column": (from_col or {}).get("name"),
+                    "to_column_id": int(target_column_id), "to_column": target_col["name"],
+                })),
+            )
 
     # Broadcast real-time update to Beacon
     broadcast_event(
@@ -284,6 +293,10 @@ def move_task(user, body):
             "user_id": user["id"],
         },
     )
+
+    if column_changed:  # an open card shows the move in its comments
+        broadcast_event(room_id=f"board_{target_col['board_id']}", event_type="COMMENT_ADDED",
+                        payload={"task_id": task_id})
 
     # Jira-style automation: moving into an AI trigger column queues an AI run
     from server.agent_api import maybe_trigger_on_move
@@ -419,7 +432,7 @@ def get_task_detail(user, task_id):
     task["attachments"] = [
         storage.with_url(a)
         for a in query(
-            "SELECT id, name, storage_type, url_or_key, mime_type, file_size, position, created_at FROM attachments WHERE task_id = %s ORDER BY position ASC;",
+            "SELECT id, name, storage_type, url_or_key, mime_type, file_size, position, created_at FROM attachments WHERE task_id = %s AND kind = 'CARD' ORDER BY position ASC;",
             (task_id,),
         )
     ]
@@ -431,6 +444,7 @@ def get_task_detail(user, task_id):
            ORDER BY c.created_at ASC;""",
         (task_id,),
     )
+    task.update(comment_extras(task_id))
     task["labels"] = query(
         """SELECT l.id, l.name, l.color
            FROM task_labels tl
@@ -630,7 +644,45 @@ def add_comment(user, task_id, content):
     )
 
 
-def add_attachment_record(user, task_id, name, storage_type, url_or_key, mime_type=None, file_size=None):
+def comment_extras(task_id):
+    """What the comments view needs next to the comments: the card's moves
+    (shown as dividers) and the images comments refer to (att:<id> → URL)."""
+    activity = query(
+        """SELECT a.id, a.created_at, a.details, u.name AS user_name
+           FROM activity_logs a LEFT JOIN users u ON u.id = a.user_id
+           WHERE a.task_id = %s AND a.action = 'MOVED'
+           ORDER BY a.created_at ASC;""",
+        (task_id,),
+    ) or []
+    moves = []
+    for a in activity:
+        d = a.get("details") or {}
+        if isinstance(d, str):
+            try:
+                d = json.loads(d)
+            except ValueError:
+                d = {}
+        if d.get("from_column_id") is not None and str(d.get("from_column_id")) == str(d.get("to_column_id")):
+            continue
+        to_name = d.get("to_column")
+        if not to_name and d.get("to_column_id"):
+            col = query("SELECT name FROM board_columns WHERE id = %s;", (d["to_column_id"],), one=True)
+            to_name = col and col["name"]
+        if not to_name:
+            continue
+        moves.append({"id": a["id"], "created_at": a["created_at"], "user_name": a.get("user_name"),
+                      "from_column": d.get("from_column"), "to_column": to_name})
+    files = {}
+    for att in query(
+        "SELECT id, name, storage_type, url_or_key, mime_type FROM attachments WHERE task_id = %s AND kind = 'COMMENT';",
+        (task_id,),
+    ) or []:
+        att = storage.with_url(att)
+        files[str(att["id"])] = {"url": att.get("file_url") or att["url_or_key"], "name": att["name"]}
+    return {"activity": moves, "files": files}
+
+
+def add_attachment_record(user, task_id, name, storage_type, url_or_key, mime_type=None, file_size=None, kind="CARD"):
     ws = get_user_workspace(user["id"])
     task = query("SELECT id FROM tasks WHERE id = %s AND workspace_id = %s;", (task_id, ws["id"]), one=True)
     if not task:
@@ -639,10 +691,11 @@ def add_attachment_record(user, task_id, name, storage_type, url_or_key, mime_ty
     pos = query("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM attachments WHERE task_id = %s;", (task_id,), one=True)["p"]
     att_id = query(
         """INSERT INTO attachments
-           (task_id, name, storage_type, url_or_key, mime_type, file_size, position, uploaded_by)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+           (task_id, name, storage_type, url_or_key, mime_type, file_size, position, uploaded_by, kind)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
            RETURNING id;""",
-        (task_id, name, storage_type, url_or_key, mime_type, file_size, pos, user["id"]),
+        (task_id, name, storage_type, url_or_key, mime_type, file_size, pos, user["id"],
+         "COMMENT" if kind == "COMMENT" else "CARD"),
         one=True,
         commit=True,
     )["id"]
