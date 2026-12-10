@@ -580,6 +580,10 @@ def claim_run(user, body):
     elif kind == "plan":
         branch = ""
         _set_task_ai_status(task["id"], task["board_id"], "RUNNING")
+    elif task.get("local_path") and not repo:
+        # A folder on the worker: the AI commits there, on whatever branch it has.
+        branch = ""
+        _set_task_ai_status(task["id"], task["board_id"], "RUNNING", ", github_branch = NULL, github_pr_url = NULL, github_pr_number = NULL")
     else:
         branch = task.get("github_branch") or f"ai/{task['task_key']}-{_slug(task['title'])}"
         execute("UPDATE agent_runs SET branch_name = %s WHERE id = %s;", (branch, run["id"]))
@@ -700,13 +704,17 @@ def complete_run(user, run_id, body):
     if merged:
         _finish_merged(user, run, model, body, summary, pr_url, pr_number, deploy_url, deploy_status)
     elif changed:
-        _set_task_ai_status(
-            run["task_id"], run["board_id"], "PR_CREATED",
-            ", github_branch = %s, github_pr_url = %s, github_pr_number = %s",
-            (branch, pr_url, pr_number),
-        )
-        node = str(body.get("node") or body.get("worker") or "worker")[:100]
         local_path = str(body.get("local_path") or "").strip()
+        if local_path:
+            _set_task_ai_status(run["task_id"], run["board_id"], "COMMITTED",
+                                ", github_branch = NULL, github_pr_url = NULL, github_pr_number = NULL")
+        else:
+            _set_task_ai_status(
+                run["task_id"], run["board_id"], "PR_CREATED",
+                ", github_branch = %s, github_pr_url = %s, github_pr_number = %s",
+                (branch, pr_url, pr_number),
+            )
+        node = str(body.get("node") or body.get("worker") or "worker")[:100]
         msg = f"🤖 Done ({model} on {node}).\n"
         if pr_url:
             msg += f"Pull Request: {pr_url}\n"

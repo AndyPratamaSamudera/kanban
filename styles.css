@@ -1094,7 +1094,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .ai-status-badge.ai-RUNNING { background: var(--info-soft); color: var(--info); animation: ai-pulse 1.8s ease-in-out infinite; }
 .ai-status-badge.ai-FAILED { background: var(--danger-soft); color: var(--danger); }
 .ai-status-badge.ai-NO_CHANGES { background: var(--neutral-soft); color: var(--muted); }
-.ai-status-badge.ai-PR_CREATED { background: var(--accent-soft); color: var(--accent); }
+.ai-status-badge.ai-PR_CREATED, .ai-status-badge.ai-COMMITTED { background: var(--accent-soft); color: var(--accent); }
 .ai-status-badge.ai-WAITING_USER { background: var(--warn-soft); color: var(--warn); }
 .ai-status-badge.ai-MERGED,
 .ai-status-badge.ai-DEPLOYED,

@@ -576,7 +576,7 @@ const ICONS = {
 function ico(name, size = 14) {
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
-const AI_LABEL = { QUEUED: 'Queued', RUNNING: 'AI working', FAILED: 'AI failed', NO_CHANGES: 'No changes', DONE: 'PR opened', SUCCEEDED: 'PR opened', PR_CREATED: 'PR opened', WAITING_USER: 'Waiting for answer', WAITING_QUOTA: 'Waiting for quota', ANSWERED: 'Answered', SUPERSEDED: 'Superseded', IDLE: 'Not started', PLANNED: 'Planned', BLOCKED: 'Waiting on other cards', MERGED: 'Merged', DEPLOYED: 'Deployed', DEPLOY_FAILED: 'Deploy failed' };
+const AI_LABEL = { QUEUED: 'Queued', RUNNING: 'AI working', FAILED: 'AI failed', NO_CHANGES: 'No changes', DONE: 'PR opened', SUCCEEDED: 'PR opened', PR_CREATED: 'PR opened', COMMITTED: 'Committed', WAITING_USER: 'Waiting for answer', WAITING_QUOTA: 'Waiting for quota', ANSWERED: 'Answered', SUPERSEDED: 'Superseded', IDLE: 'Not started', PLANNED: 'Planned', BLOCKED: 'Waiting on other cards', MERGED: 'Merged', DEPLOYED: 'Deployed', DEPLOY_FAILED: 'Deploy failed' };
 const aiLabel = st => AI_LABEL[st] || st;
 const PREVIEW_LABEL = { QUEUED: 'Queued', STARTING: 'Starting', LIVE: 'Live', STOPPING: 'Stopping', FAILED: 'Failed' };
 
