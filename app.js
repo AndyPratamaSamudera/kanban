@@ -660,7 +660,7 @@ function cardHTML(c) {
       <div class="card-metrics">
         ${attachments.length ? `<span class="metric-item" title="Attachments">${ico('clip')} ${attachments.length}</span>` : ''}
         ${c.due ? `<span class="metric-item" title="Due date">${ico('cal')} ${esc(c.due)}</span>` : ''}
-        ${c.github_branch ? `<span class="metric-item" title="Branch">${ico('branch')} <span class="metric-trunc">${esc(c.github_branch)}</span></span>` : ''}
+        ${c.github_branch && !c.local_path ? `<span class="metric-item" title="Branch">${ico('branch')} <span class="metric-trunc">${esc(c.github_branch)}</span></span>` : ''}
       </div>
     </div>
   </article>`;
@@ -988,7 +988,7 @@ async function openCardModal(cardId) {
               <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
               <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
             </div>
-            <div class="field-hint">Build: the AI changes the code (and opens a PR on GitHub). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with <code>@ai</code>.</div>
+            <div class="field-hint">Build: the AI changes the code (a PR on GitHub, or a commit in the folder). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with <code>@ai</code>.</div>
           </div>
 
           <div class="preview-box">
@@ -1004,11 +1004,11 @@ async function openCardModal(cardId) {
             <div class="field-hint">Runs this card's work on its server so you can try it before merging. When the server has Tailscale, the link opens from any of your devices on the same tailnet.</div>
           </div>
 
-          ${card.github_branch || card.github_pr_url || card.deploy_url ? `
+          ${(!card.local_path && (card.github_branch || card.github_pr_url)) || card.deploy_url ? `
           <div class="side-box">
             ${card.deploy_url ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.deploy_url)}" target="_blank" rel="noopener">${esc(card.deploy_url)}</a></div>` : ''}
-            ${card.github_branch ? `<div class="side-row start">${ico('branch')} <code>${esc(card.github_branch)}</code></div>` : ''}
-            ${card.github_pr_url ? `<div class="side-row start">${ico('pr')} <a class="text-link" href="${esc(card.github_pr_url)}" target="_blank" rel="noopener">Pull Request #${esc(card.github_pr_number || '')}</a></div>` : ''}
+            ${card.github_branch && !card.local_path ? `<div class="side-row start">${ico('branch')} <code>${esc(card.github_branch)}</code></div>` : ''}
+            ${card.github_pr_url && !card.local_path ? `<div class="side-row start">${ico('pr')} <a class="text-link" href="${esc(card.github_pr_url)}" target="_blank" rel="noopener">Pull Request #${esc(card.github_pr_number || '')}</a></div>` : ''}
           </div>` : ''}
 
           ${planLinksHtml(card)}
