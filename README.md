@@ -24,7 +24,7 @@ Inspired by the Jira workflow, but light, fast and out of the way.
   - Attachment gallery: public image URLs and local uploads straight to **Beacon Frames Storage**.
   - Comment thread and live activity log.
 - **Real-time sync, built in**:
-  - The server streams each board's events to its browsers (`GET /api/events?board=<id>`, Server-Sent Events) over the same address as the app. Card moves, comments and AI updates show without reloading. Only the board's own account receives them, and no relay or extra port is needed. Behind nginx, keep `proxy_buffering off` for `/api/events` (the server also sends `X-Accel-Buffering: no`).
+  - The server streams each board's events to its browsers (`GET /api/events?board=<id>`, Server-Sent Events) over the same address as the app. Card moves, comments and AI updates show without reloading. Only the board's own account receives them, and no relay or extra port is needed. Behind a reverse proxy, the stream must not be buffered or compressed: Apache needs `ProxyPass /api/events http://127.0.0.1:8000/api/events flushpackets=on` above the main `ProxyPass /` line and `SetEnvIf Request_URI ^/api/events no-gzip=1`; nginx needs `proxy_buffering off` (the server also sends `X-Accel-Buffering: no`).
 - **DB-backed MCP server**:
   - A stdio MCP server (`mcp_server.py`) connected directly to PostgreSQL, so AI coding assistants can run tools.
 - **English UI with dark and light themes**, and a landing page at `/` when signed out.
