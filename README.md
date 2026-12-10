@@ -68,6 +68,14 @@ See [`worker/README.md`](worker/README.md) for worker setup and provider configu
   and `deploy_url`. Merged cards move to Done (status **Merged**/**Deployed**). A failed deploy is
   rolled back to the old version, and the card stays in Code Review (**Deploy failed**).
 - The older worker (`worker/worker.py`) only takes code runs. Fleet sends `kinds: ["code","plan"]` when claiming.
+- **Several repositories and folders on one card.** The AI tab's **Code** list holds any mix of GitHub
+  repositories (account, repository, source branch, branch name, target branch) and folders on the
+  worker; rows can be added and removed (`PATCH /api/tasks/<id>` with `sources`, stored in
+  `task_sources`). A code run claims them all (`run.sources`): Fleet puts them in one workspace, the AI
+  changes them as one change, each repository gets its own branch and PR and each folder its own
+  commit. Such runs are never merged automatically. **Deploy preview** starts one preview per source
+  that can run (each folder, and each repository with an AI branch), each with its own link. The older
+  worker only works on the first source.
 
 ### Fleet: sign in with Kanban
 

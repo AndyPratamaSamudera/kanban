@@ -612,6 +612,9 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.4"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
   move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  folder: '<path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  chev: '<path d="m9 6 6 6-6 6"/>',
   gh: '<path d="M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
 };
 // A help text behind a small info icon: shows on hover, keyboard focus or tap.
@@ -1239,52 +1242,13 @@ async function openCardModal(cardId) {
             </div>
             <div>
               <div class="source-head">
-                <label class="jira-section-title flush">Code</label>
-                <div class="seg" role="tablist" id="cm-source">
-                  <button type="button" data-src="github" class="${card.local_path ? '' : 'active'}">GitHub</button>
-                  <button type="button" data-src="folder" class="${card.local_path ? 'active' : ''}">Folder on worker</button>
+                <label class="jira-section-title flush">Code ${tip('The repositories and folders this card changes. The AI works on all of them as one change: each repository gets its own branch and PR, each folder its own commit.')}</label>
+                <div class="src-add">
+                  <button type="button" class="ghost small" id="src-add-github">${ico('plus', 13)} Repository</button>
+                  <button type="button" class="ghost small" id="src-add-folder">${ico('plus', 13)} Folder</button>
                 </div>
               </div>
-              <div class="source-pane" data-src-pane="github" ${card.local_path ? 'hidden' : ''}>
-                <div class="field-row">
-                  <div>
-                    <label class="field-label" for="cm-account">Account</label>
-                    <select class="auth-input" id="cm-account"><option value="">Loading…</option></select>
-                  </div>
-                  <div>
-                    <label class="field-label" for="cm-repo">Repository</label>
-                    <select class="auth-input" id="cm-repo">
-                      <option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Loading repositories…')}</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="field-row three">
-                  <div>
-                    <label class="field-label" for="cm-branch">Source branch</label>
-                    <select class="auth-input" id="cm-branch" ${card.github_repo ? '' : 'disabled'}>
-                      <option value="${esc(card.github_base_branch || '')}">${esc(card.github_base_branch || (card.github_repo ? 'Loading branches…' : 'Pick a repository first'))}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label class="field-label" for="cm-work-branch">Branch name <span class="optional">optional</span></label>
-                    <input class="auth-input" id="cm-work-branch" value="${esc(card.github_branch || '')}" placeholder="ai/${esc(card.task_key || 'KAN-1')}-…" spellcheck="false">
-                  </div>
-                  <div>
-                    <label class="field-label" for="cm-target-branch">Target branch</label>
-                    <select class="auth-input" id="cm-target-branch" ${card.github_repo ? '' : 'disabled'}>
-                      <option value="${esc(card.github_target_branch || '')}">${esc(card.github_target_branch || 'Same as source')}</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-              <div class="source-pane" data-src-pane="folder" ${card.local_path ? '' : 'hidden'}>
-                <label class="field-label" for="cm-local-path">Folder</label>
-                <div class="path-input">
-                  <span class="path-prefix" id="cm-path-prefix"></span>
-                  <input id="cm-local-path" value="${esc(card.local_path || '')}" placeholder="profile" spellcheck="false" autocomplete="off">
-                </div>
-                <div class="field-hint" id="cm-path-hint"></div>
-              </div>
+              <div class="src-tree" id="cm-sources"></div>
             </div>
             <div class="ai-actions">
               <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
@@ -1298,14 +1262,15 @@ async function openCardModal(cardId) {
               <label class="jira-section-title flush">Preview ${tip("Runs this card's work on its server so you can try it first. With Tailscale on that server the link is its Tailscale address (open it from your devices on the same tailnet); otherwise it opens through Fleet.")}</label>
               ${card.preview_status ? `<span class="ai-status-badge preview-${esc(card.preview_status)}">${esc(PREVIEW_LABEL[card.preview_status] || card.preview_status)}</span>` : ''}
             </div>
-            ${card.preview_url && card.preview_status === 'LIVE' ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.preview_url)}" target="_blank" rel="noopener">${esc(card.preview_url)}</a></div>` : ''}
+            ${(card.sources || []).length > 1 ? sourcePreviewsHtml(card.sources)
+              : card.preview_url && card.preview_status === 'LIVE' ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.preview_url)}" target="_blank" rel="noopener">${esc(card.preview_url)}</a></div>` : ''}
             <div class="ai-actions">
               <button class="ghost small" id="preview-btn" ${['QUEUED', 'STARTING', 'STOPPING'].includes(card.preview_status) ? 'disabled' : ''}>${card.preview_status === 'LIVE' ? 'Redeploy preview' : 'Deploy preview'}</button>
               ${['LIVE', 'FAILED'].includes(card.preview_status) ? '<button class="ghost small danger-text" id="preview-stop-btn">Stop</button>' : ''}
             </div>
           </div>
 
-          ${(!card.local_path && (card.github_branch || card.github_pr_url)) || card.deploy_url ? `
+          ${(card.sources || []).length > 1 ? sourceResultsHtml(card.sources) : (!card.local_path && (card.github_branch || card.github_pr_url)) || card.deploy_url ? `
           <div class="side-box">
             ${card.deploy_url ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.deploy_url)}" target="_blank" rel="noopener">${esc(card.deploy_url)}</a></div>` : ''}
             ${card.github_branch && !card.local_path ? `<div class="side-row start">${ico('branch')} <code>${esc(card.github_branch)}</code></div>` : ''}
@@ -1503,9 +1468,12 @@ async function openCardModal(cardId) {
   setupAiPanel(p, card);
   const saveAiFields = async ({ needCode }) => {
     const f = aiFieldsOf(p, card);
-    if (needCode && f.local_path === '' && !f.github_repo) throw new Error('Pick a repository or a folder on a worker first');
-    if (f.local_path && !f.ai_node) throw new Error('Pick the worker that has this folder');
-    if (f.local_path && f.local_path.split('/').includes('..')) throw new Error('Use a folder name like profile or profile/web, without ..');
+    const srcs = f.sources || [];
+    if (needCode && !srcs.length) throw new Error('Add a repository or a folder first');
+    if (srcs.some(s => s.kind === 'GITHUB' && !s.github_repo)) throw new Error('Pick a repository for every GitHub source, or remove it');
+    if (srcs.some(s => s.kind === 'FOLDER' && !s.local_path)) throw new Error('Type a folder for every folder source, or remove it');
+    if (srcs.some(s => s.kind === 'FOLDER') && !f.ai_node) throw new Error('Pick the worker that has the folders');
+    if (srcs.some(s => s.kind === 'FOLDER' && s.local_path.split('/').includes('..'))) throw new Error('Use a folder name like profile or profile/web, without ..');
     await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify(f) });
   };
   p.querySelector('#run-ai-btn').onclick = async () => {
@@ -1978,103 +1946,206 @@ async function setupAiPanel(p, card) {
       </button>` +
       inv.nodes.map(n => workerRowHtml(n, n.name === node)).join('') +
       (node && !inv.nodes.some(n => n.name === node) ? workerRowHtml({ name: node, online: false }, true) : '');
-    picker.querySelectorAll('.worker-opt').forEach(b => { b.onclick = () => { node = b.dataset.node; drawWorkers(); drawPath(); }; });
+    picker.querySelectorAll('.worker-opt').forEach(b => { b.onclick = () => { node = b.dataset.node; drawWorkers(); tree.redrawFolders(); }; });
   };
-  // Folder: a name lands in the picked worker's folders root; / or ~ is used as given.
-  const pathIn = p.querySelector('#cm-local-path');
-  const drawPath = () => {
-    const n = inv.nodes.find(x => x.name === node);
-    const root = ((n && n.folders_root) || '/srv/fleet').replace(/\/+$/, '');
-    const v = pathIn.value.trim();
-    const asGiven = v.startsWith('/') || v.startsWith('~');
-    const prefix = p.querySelector('#cm-path-prefix');
-    prefix.textContent = root + '/';
-    prefix.hidden = asGiven;
-    const hint = p.querySelector('#cm-path-hint');
-    if (!node) hint.textContent = 'Pick the worker that keeps this folder.';
-    else if (asGiven) hint.textContent = `Used as given on ${node}; the fleet user must be able to write there.`;
-    else hint.textContent = `A name like profile or profile/web goes in ${root} on ${node}. Created if missing; the AI commits its changes there.`;
-  };
-  pathIn.oninput = drawPath;
+  const tree = setupSources(p, card, () => node, () => inv.nodes);
   drawWorkers();
-  drawPath();
   picker.getNode = () => node;
   modelSel.innerHTML = modelOptionsHtml(inv.models, card.ai_model || '');
+}
 
-  // Source: GitHub or a folder on the worker
-  const seg = p.querySelector('#cm-source');
-  seg.querySelectorAll('[data-src]').forEach(b => {
-    b.onclick = () => {
-      if (b.disabled) return;
-      seg.querySelectorAll('[data-src]').forEach(x => x.classList.toggle('active', x === b));
-      p.querySelectorAll('[data-src-pane]').forEach(el => { el.hidden = el.dataset.srcPane !== b.dataset.src; });
+// The card's code sources as a small tree: one node per repository or folder,
+// its settings underneath. Rows can be added and removed; nothing is saved
+// until Save, Build, Plan or Preview.
+function setupSources(p, card, getNode, getNodes) {
+  const box = p.querySelector('#cm-sources');
+  let list = (card.sources || []).map(x => ({ ...x }));
+  if (!list.length) {
+    if (card.local_path) list = [{ kind: 'FOLDER', local_path: card.local_path }];
+    else if (card.github_repo) list = [{ kind: 'GITHUB', github_repo: card.github_repo, base_branch: card.github_base_branch, target_branch: card.github_target_branch, branch: card.github_branch }];
+  }
+  let gh = null; // GitHub accounts and repositories, loaded once
+  const ghLoad = loadGithubRepos().then(r => (gh = r)).catch(() => (gh = { connected: false, accounts: [], repos: [] }));
+  const rows = [];
+
+  const folderRoot = () => {
+    const n = getNodes().find(x => x.name === getNode());
+    return ((n && n.folders_root) || '/srv/fleet').replace(/\/+$/, '');
+  };
+  const label = s => s.kind === 'GITHUB'
+    ? (s.github_repo || 'New repository')
+    : (s.local_path ? (/^[\/~]/.test(s.local_path) ? s.local_path : folderRoot() + '/' + s.local_path) : 'New folder');
+
+  const headHtml = s => {
+    const badges = [];
+    if (s.pr_url) badges.push(`<a class="src-badge" href="${esc(s.pr_url)}" target="_blank" rel="noopener" title="Pull request">${ico('pr', 12)} #${esc(s.pr_number || '')}</a>`);
+    else if (s.kind === 'GITHUB' && s.branch && s.id) badges.push(`<span class="src-badge" title="Work branch">${ico('branch', 12)} ${esc(s.branch)}</span>`);
+    if (s.kind === 'FOLDER' && s.committed_at) badges.push(`<span class="src-badge" title="Last AI commit">${ico('check', 12)} Committed</span>`);
+    if (s.preview_status === 'LIVE' && s.preview_url) badges.push(`<a class="src-badge live" href="${esc(s.preview_url)}" target="_blank" rel="noopener" title="Preview">${ico('link', 12)} Preview</a>`);
+    return `<span class="src-chev">${ico('chev', 12)}</span>
+      <span class="src-ico">${ico(s.kind === 'GITHUB' ? 'gh' : 'folder', 14)}</span>
+      <span class="src-name">${esc(label(s))}</span>
+      <span class="src-kind">${s.kind === 'GITHUB' ? (s.base_branch ? esc(s.base_branch) + (s.target_branch && s.target_branch !== s.base_branch ? ' → ' + esc(s.target_branch) : '') : 'GitHub') : 'Folder'}</span>
+      <span class="src-badges">${badges.join('')}</span>`;
+  };
+
+  const add = (s, open) => {
+    const el = document.createElement('div');
+    el.className = 'src-node' + (open ? ' open' : '');
+    el.innerHTML = `
+      <div class="src-head">
+        <button type="button" class="src-toggle" aria-expanded="${open}">${headHtml(s)}</button>
+        <button type="button" class="tool src-remove" title="Remove from this card" aria-label="Remove">${ico('x', 14)}</button>
+      </div>
+      <div class="src-body">${s.kind === 'GITHUB' ? `
+        <div class="field-row">
+          <div><label class="field-label">Account</label><select class="auth-input" data-f="account"><option value="">Loading…</option></select></div>
+          <div><label class="field-label">Repository</label><select class="auth-input" data-f="repo"><option value="${esc(s.github_repo || '')}">${esc(s.github_repo || 'Loading repositories…')}</option></select></div>
+        </div>
+        <div class="field-row three">
+          <div><label class="field-label">Source branch</label><select class="auth-input" data-f="base" disabled><option value="${esc(s.base_branch || '')}">${esc(s.base_branch || 'Pick a repository first')}</option></select></div>
+          <div><label class="field-label">Branch name <span class="optional">optional</span></label><input class="auth-input" data-f="branch" value="${esc(s.branch || '')}" placeholder="ai/${esc(card.task_key || 'KAN-1')}-…" spellcheck="false"></div>
+          <div><label class="field-label">Target branch</label><select class="auth-input" data-f="target" disabled><option value="${esc(s.target_branch || '')}">${esc(s.target_branch || 'Same as source')}</option></select></div>
+        </div>` : `
+        <label class="field-label">Folder</label>
+        <div class="path-input"><span class="path-prefix" data-f="prefix"></span><input data-f="path" value="${esc(s.local_path || '')}" placeholder="profile" spellcheck="false" autocomplete="off"></div>
+        <div class="field-hint" data-f="hint"></div>`}
+      </div>`;
+    box.appendChild(el);
+    const row = { s, el };
+    rows.push(row);
+    const head = el.querySelector('.src-toggle');
+    const redrawHead = () => { head.innerHTML = headHtml(row.s); };
+    head.onclick = () => { const o = el.classList.toggle('open'); head.setAttribute('aria-expanded', String(o)); };
+    el.querySelector('.src-remove').onclick = () => {
+      rows.splice(rows.indexOf(row), 1);
+      el.remove();
+      drawEmpty();
     };
-  });
-
-  // GitHub: account -> repository -> branches
-  const accSel = p.querySelector('#cm-account');
-  const repoSel = p.querySelector('#cm-repo');
-  const branchSel = p.querySelector('#cm-branch');
-  const targetSel = p.querySelector('#cm-target-branch');
-  try {
-    const { connected, accounts, repos } = await loadGithubRepos();
-    if (!repos.length) {
-      accSel.innerHTML = '<option value="">No GitHub account</option>';
-      accSel.disabled = true;
-      repoSel.innerHTML = `<option value="">${connected ? 'No repositories in your GitHub accounts' : 'Connect GitHub first (GitHub & AI menu)'}</option>`;
-      if (!connected) {
-        const ghBtn = seg.querySelector('[data-src="github"]');
-        ghBtn.disabled = true;
-        ghBtn.title = 'Connect GitHub first (GitHub & AI menu)';
-        seg.querySelector('[data-src="folder"]').click();
+    if (s.kind === 'FOLDER') {
+      const pathIn = el.querySelector('[data-f="path"]');
+      row.redrawFolder = () => {
+        const root = folderRoot(), node = getNode(), v = pathIn.value.trim();
+        const asGiven = v.startsWith('/') || v.startsWith('~');
+        const prefix = el.querySelector('[data-f="prefix"]');
+        prefix.textContent = root + '/';
+        prefix.hidden = asGiven;
+        el.querySelector('[data-f="hint"]').textContent = !node ? 'Pick the worker that keeps this folder.'
+          : asGiven ? `Used as given on ${node}; the fleet user must be able to write there.`
+          : `A name like profile or profile/web goes in ${root} on ${node}. Created if missing; the AI commits its changes there.`;
+        row.s.local_path = v;
+        redrawHead();
+      };
+      pathIn.oninput = row.redrawFolder;
+      row.redrawFolder();
+      row.value = () => ({ id: row.s.id, kind: 'FOLDER', local_path: pathIn.value.trim() });
+      return row;
+    }
+    // GitHub: account -> repository -> branches
+    const accSel = el.querySelector('[data-f="account"]'), repoSel = el.querySelector('[data-f="repo"]');
+    const baseSel = el.querySelector('[data-f="base"]'), targetSel = el.querySelector('[data-f="target"]');
+    const branchIn = el.querySelector('[data-f="branch"]');
+    row.value = () => {
+      const v = { id: row.s.id, kind: 'GITHUB', github_repo: repoSel.value || null, base_branch: baseSel.value || null, target_branch: targetSel.value || null };
+      const acc = repoSel.value && repoAccountOf(repoSel.value);
+      if (acc) v.github_account_id = acc;
+      const wb = branchIn.value.trim();
+      if (wb !== (row.s.id ? (row.s.branch || '') : '')) v.branch = wb || null;
+      return v;
+    };
+    ghLoad.then(() => {
+      const { connected, accounts, repos } = gh;
+      if (!repos.length) {
+        accSel.innerHTML = '<option value="">No GitHub account</option>';
+        accSel.disabled = true;
+        repoSel.innerHTML = `<option value="${esc(s.github_repo || '')}">${esc(s.github_repo || (connected ? 'No repositories in your GitHub accounts' : 'Connect GitHub first (Settings)'))}</option>`;
+        return;
       }
-    } else {
       const accOf = full => (repos.find(r => r.full_name === full) || {}).account_id;
       const accList = connected ? accounts : [{ id: '', login: 'Saved repositories' }];
       accSel.innerHTML = accList.map(a => `<option value="${esc(a.id)}">${connected ? '@' : ''}${esc(a.login)}</option>`).join('');
-      if (card.github_repo && accOf(card.github_repo) != null) accSel.value = String(accOf(card.github_repo));
+      if (s.github_repo && accOf(s.github_repo) != null) accSel.value = String(accOf(s.github_repo));
+      else if (s.github_account_id) accSel.value = String(s.github_account_id);
+      const taken = () => new Set(rows.filter(r => r !== row && r.s.kind === 'GITHUB').map(r => r.s.github_repo).filter(Boolean));
       const fillRepos = () => {
         const mine = connected ? repos.filter(r => String(r.account_id) === accSel.value) : repos;
-        const cur = mine.some(r => r.full_name === repoSel.value) ? repoSel.value : (mine.some(r => r.full_name === card.github_repo) ? card.github_repo : '');
+        const cur = repoSel.value || s.github_repo || '';
+        const used = taken();
         repoSel.innerHTML = '<option value="">Pick a repository</option>' +
-          mine.map(r => `<option value="${esc(r.full_name)}" ${r.full_name === cur ? 'selected' : ''}>${esc(r.full_name.split('/')[1] || r.full_name)}</option>`).join('');
+          mine.map(r => `<option value="${esc(r.full_name)}" ${r.full_name === cur ? 'selected' : ''} ${used.has(r.full_name) ? 'disabled' : ''}>${esc(r.full_name.split('/')[1] || r.full_name)}${used.has(r.full_name) ? ' (added)' : ''}</option>`).join('');
       };
       const fillBranches = async () => {
-        await fillBranchSelect(branchSel, repoSel.value, card.github_base_branch);
-        targetSel.innerHTML = branchSel.innerHTML.replace(/ selected/g, '');
+        await fillBranchSelect(baseSel, repoSel.value, row.s.base_branch);
+        targetSel.innerHTML = baseSel.innerHTML.replace(/ selected/g, '');
         targetSel.insertAdjacentHTML('afterbegin', '<option value="">Same as source</option>');
-        targetSel.value = card.github_target_branch && [...targetSel.options].some(o => o.value === card.github_target_branch) ? card.github_target_branch : '';
-        targetSel.disabled = branchSel.disabled;
+        targetSel.value = row.s.target_branch && [...targetSel.options].some(o => o.value === row.s.target_branch) ? row.s.target_branch : '';
+        targetSel.disabled = baseSel.disabled;
+        row.s.base_branch = baseSel.value;
+        redrawHead();
       };
       accSel.onchange = () => { fillRepos(); fillBranches(); };
-      repoSel.onchange = fillBranches;
+      repoSel.onchange = () => { row.s.github_repo = repoSel.value; row.s.base_branch = ''; redrawHead(); fillBranches(); };
+      baseSel.onchange = () => { row.s.base_branch = baseSel.value; redrawHead(); };
+      targetSel.onchange = () => { row.s.target_branch = targetSel.value; redrawHead(); };
       fillRepos();
       fillBranches();
-    }
-  } catch (e) {
-    repoSel.innerHTML = `<option value="${esc(card.github_repo || '')}">${esc(card.github_repo || 'Could not load repositories')}</option>`;
-  }
+    });
+    return row;
+  };
+
+  const drawEmpty = () => {
+    let empty = box.querySelector('.src-empty');
+    if (rows.length) { if (empty) empty.remove(); return; }
+    if (!empty) box.insertAdjacentHTML('beforeend', '<div class="src-empty">No repository or folder yet. Add one for the AI to work in.</div>');
+  };
+  list.forEach(s => add(s, list.length === 1));
+  drawEmpty();
+  const addNew = kind => {
+    const row = add({ kind }, true);
+    drawEmpty();
+    row.el.querySelector('select, input').focus();
+  };
+  p.querySelector('#src-add-github').onclick = () => addNew('GITHUB');
+  p.querySelector('#src-add-folder').onclick = () => addNew('FOLDER');
+
+  const api_ = {
+    redrawFolders: () => rows.forEach(r => r.redrawFolder && r.redrawFolder()),
+    values: () => rows.map(r => r.value()),
+  };
+  box.sources = api_;
+  return api_;
 }
 
-// The AI tab's choices as task fields to PATCH (worker, model, code source).
+function sourcePreviewsHtml(sources) {
+  const live = sources.filter(s => s.preview_status);
+  if (!live.length) return '';
+  return `<div class="side-box">${live.map(s => `<div class="side-row start">
+      ${ico(s.kind === 'GITHUB' ? 'gh' : 'folder')} <span class="src-res-name">${esc(s.github_repo || s.local_path)}</span>
+      ${s.preview_status === 'LIVE' && s.preview_url
+        ? `<a class="text-link" href="${esc(s.preview_url)}" target="_blank" rel="noopener">${esc(s.preview_url)}</a>`
+        : `<span class="ai-status-badge preview-${esc(s.preview_status)}">${esc(PREVIEW_LABEL[s.preview_status] || s.preview_status)}</span>`}
+    </div>`).join('')}</div>`;
+}
+
+function sourceResultsHtml(sources) {
+  const done = sources.filter(s => s.pr_url || s.committed_at || (s.kind === 'GITHUB' && s.branch));
+  if (!done.length) return '';
+  return `<div class="side-box">${done.map(s => `<div class="side-row start">
+      ${ico(s.kind === 'GITHUB' ? 'gh' : 'folder')} <span class="src-res-name">${esc(s.github_repo || s.local_path)}</span>
+      ${s.pr_url ? `<a class="text-link" href="${esc(s.pr_url)}" target="_blank" rel="noopener">Pull Request #${esc(s.pr_number || '')}</a>`
+        : s.committed_at ? `<span>Committed in the folder</span>` : `<code>${esc(s.branch)}</code>`}
+    </div>`).join('')}</div>`;
+}
+
+// The AI tab's choices as task fields to PATCH (worker, model, code sources).
 function aiFieldsOf(p, card) {
   const picker = p.querySelector('#cm-workers');
-  const folder = p.querySelector('#cm-source [data-src="folder"]').classList.contains('active');
+  const box = p.querySelector('#cm-sources');
   const f = {
     ai_node: picker.getNode ? picker.getNode() : (card.ai_node || ''),
     ai_model: p.querySelector('#cm-model').value,
   };
-  if (folder) {
-    f.local_path = p.querySelector('#cm-local-path').value.trim();
-    return f;
-  }
-  f.local_path = '';
-  const repoVal = p.querySelector('#cm-repo').value;
-  Object.assign(f, repoFields(repoVal));
-  f.github_base_branch = p.querySelector('#cm-branch').value || null;
-  f.github_target_branch = p.querySelector('#cm-target-branch').value;
-  const wb = p.querySelector('#cm-work-branch').value.trim();
-  if (wb !== (card.github_branch || '')) f.github_branch = wb || null;
+  if (box && box.sources) f.sources = box.sources.values();
   return f;
 }
 

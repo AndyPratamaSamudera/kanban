@@ -773,6 +773,31 @@ select.auth-input {
 .field-row .field-label { display: block; margin-bottom: 4px; }
 .optional { color: var(--dim); font-weight: 400; }
 .source-pane { display: flex; flex-direction: column; gap: 10px; }
+
+/* Code sources: a small tree, one node per repository or folder */
+.src-add { display: flex; gap: 6px; }
+.src-add .ghost.small { display: inline-flex; align-items: center; gap: 4px; }
+.src-tree { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.src-empty { padding: 12px; font-size: 12.5px; color: var(--dim); }
+.src-node + .src-node { border-top: 1px solid var(--line-soft); }
+.src-head { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 0; }
+.src-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; border-radius: 8px; }
+.src-toggle:hover { background: var(--hover); }
+.src-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.src-chev { display: inline-grid; color: var(--dim); transition: transform .14s; }
+.src-node.open .src-chev { transform: rotate(90deg); }
+.src-ico { display: inline-grid; color: var(--muted); }
+.src-name { font-family: var(--mono); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.src-kind { font-size: 12px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.src-badges { margin-left: auto; display: flex; gap: 4px; flex-shrink: 0; }
+.src-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 6px; border-radius: 6px; background: var(--sunken); color: var(--muted); text-decoration: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.src-badge:hover { color: var(--text); }
+.src-badge.live { color: var(--accent); background: var(--accent-soft); }
+.src-remove { flex-shrink: 0; }
+.src-remove:hover { color: var(--danger); }
+.src-body { display: none; flex-direction: column; gap: 10px; margin: 0 12px 12px 22px; padding-left: 14px; border-left: 1px dashed var(--line); }
+.src-node.open .src-body { display: flex; }
+.src-res-name { font-family: var(--mono); color: var(--text); }
 .source-pane[hidden] { display: none; }
 .path-input { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); transition: border-color .12s, box-shadow .12s; }
 .path-input:hover { border-color: var(--line-strong); }

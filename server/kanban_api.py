@@ -445,6 +445,9 @@ def get_task_detail(user, task_id):
         (task_id,),
     )
     task.update(comment_extras(task_id))
+    from server.sources import list_sources
+
+    task["sources"] = list_sources(task_id, task)
     task["labels"] = query(
         """SELECT l.id, l.name, l.color
            FROM task_labels tl
@@ -528,6 +531,14 @@ def update_task(user, task_id, body):
             f"UPDATE tasks SET {', '.join(updates)} WHERE id = %s;",
             params,
         )
+
+    from server import sources
+
+    if "sources" in body:
+        # The AI tab's list of repositories and folders (replaces the card's own fields).
+        sources.save_sources(user, ws["id"], task, body["sources"])
+    elif any(k in body for k in ("github_repo", "local_path", "github_base_branch", "github_target_branch", "github_branch")):
+        sources.legacy_to_source(task_id)
 
     # Broadcast update to Beacon
     broadcast_event(

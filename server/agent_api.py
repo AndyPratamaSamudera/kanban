@@ -236,6 +236,29 @@ def _resolve_repo(task, ws_id):
     return None
 
 
+def _source_repo(src, task, ws_id):
+    """The github_repos row of one GitHub source of a card."""
+    return _resolve_repo({"id": task["id"], "github_repo": src.get("github_repo"),
+                          "github_base_branch": src.get("base_branch")}, ws_id)
+
+
+def _repo_token(repo, created_by, ws_id):
+    """The token that reaches a repo: its own, else the owning GitHub account's."""
+    if not repo:
+        return None
+    if repo.get("token_encrypted"):
+        return decrypt_token(repo["token_encrypted"])
+    from server import github_oauth
+
+    return github_oauth.account_token_for(created_by, ws_id, owner=repo["owner"], account_id=repo.get("account_id"))
+
+
+def _task_sources(task):
+    from server.sources import list_sources
+
+    return list_sources(task["id"], task)
+
+
 # ----------------------------------------------------------------------------
 # Column settings
 # ----------------------------------------------------------------------------
@@ -318,6 +341,22 @@ def enqueue_agent_run(user, task_id, raise_errors=True, instruction_override=Non
             return fail(400, "Pick a repository or a folder on a worker first")
         if not repo.get("token_encrypted") and not has_account:
             return fail(400, f"Repo {repo['owner']}/{repo['name']} has no GitHub token (add a token or use Login with GitHub)")
+
+    if kind == "code":
+        srcs = _task_sources(task)
+        if len(srcs) > 1:
+            # Every repository and folder of the card must be reachable.
+            for src in srcs:
+                if src["kind"] == "FOLDER":
+                    if not task.get("ai_node"):
+                        return fail(400, "Pick the worker that has the folders")
+                    continue
+                r = _source_repo(src, task, ws["id"])
+                if not r:
+                    return fail(400, f"Repository {src.get('github_repo')} is not reachable: connect its GitHub account")
+                if not r.get("token_encrypted") and not has_account:
+                    return fail(400, f"Repo {r['owner']}/{r['name']} has no GitHub token (add a token or use Login with GitHub)")
+                repo = repo or r
 
     instruction, last_comment_id = _collect_instruction(task_id)
     if instruction_override is not None:
@@ -501,14 +540,18 @@ def _reap_stale(ws_id):
                 worker_id = NULL
             WHERE workspace_id = %s AND status = 'RUNNING'
               AND heartbeat_at < NOW() - INTERVAL '{STALE_MINUTES} minutes'
-            RETURNING id, task_id, status, kind;""",
+            RETURNING id, task_id, status, kind, source_id;""",
         (MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, ws_id),
         commit=True,
     ) or []
     for r in stale:
         if r.get("kind") == "preview":  # the card's AI status is not the preview's
-            execute("UPDATE tasks SET preview_status = %s WHERE id = %s;",
-                    ("FAILED" if r["status"] == "FAILED" else "QUEUED", r["task_id"]))
+            st = "FAILED" if r["status"] == "FAILED" else "QUEUED"
+            if r.get("source_id"):
+                execute("UPDATE task_sources SET preview_status = %s WHERE id = %s;", (st, r["source_id"]))
+                _sync_card_preview(r["task_id"])
+            else:
+                execute("UPDATE tasks SET preview_status = %s WHERE id = %s;", (st, r["task_id"]))
             continue
         t = query("SELECT board_id FROM tasks WHERE id = %s;", (r["task_id"],), one=True)
         if t:
@@ -544,16 +587,23 @@ def claim_run(user, body):
 
     _upsert_worker(ws["id"], body, "RUNNING", run["id"])
     task = query("SELECT * FROM tasks WHERE id = %s;", (run["task_id"],), one=True)
+    source_dir = ""
+    if task and run.get("source_id"):
+        # A preview of one source of a card with several: that source is the "repo".
+        from server.sources import list_sources
+
+        src = next((x for x in list_sources(task["id"]) if x["id"] == run["source_id"]), None)
+        if src:
+            folder = src["kind"] == "FOLDER"
+            task = {**task, "local_path": src.get("local_path") if folder else None,
+                    "github_repo": None if folder else src.get("github_repo"),
+                    "github_base_branch": src.get("base_branch"), "github_target_branch": src.get("target_branch"),
+                    "github_branch": None if folder else src.get("branch")}
+            source_dir = src["dir"]
     repo = query("SELECT * FROM github_repos WHERE id = %s;", (run["repo_id"],), one=True)
     token = None
-    if repo and repo.get("token_encrypted"):
-        token = decrypt_token(repo["token_encrypted"])
-    elif repo:
-        from server import github_oauth
-
-        token = github_oauth.account_token_for(
-            run.get("created_by"), ws["id"], owner=repo["owner"], account_id=repo.get("account_id")
-        )
+    if repo:
+        token = _repo_token(repo, run.get("created_by"), ws["id"])
     elif run.get("kind") == "plan":
         from server import github_oauth
 
@@ -582,7 +632,11 @@ def claim_run(user, body):
         # The card's work branch (or its base); the AI status is left alone.
         branch = task.get("github_branch") or task.get("github_base_branch") or (repo["default_branch"] if repo else "")
         stopping = (run.get("instruction") or "") == "stop"
-        execute("UPDATE tasks SET preview_status = %s WHERE id = %s;", ("STOPPING" if stopping else "STARTING", task["id"]))
+        if run.get("source_id"):
+            execute("UPDATE task_sources SET preview_status = %s WHERE id = %s;", ("STOPPING" if stopping else "STARTING", run["source_id"]))
+            _sync_card_preview(task["id"])
+        else:
+            execute("UPDATE tasks SET preview_status = %s WHERE id = %s;", ("STOPPING" if stopping else "STARTING", task["id"]))
         _broadcast(task["board_id"], "TASK_UPDATED", {"task_id": task["id"]})
     elif kind == "plan":
         branch = ""
@@ -596,8 +650,38 @@ def claim_run(user, body):
         execute("UPDATE agent_runs SET branch_name = %s WHERE id = %s;", (branch, run["id"]))
         _set_task_ai_status(task["id"], task["board_id"], "RUNNING", ", github_branch = %s", (branch,))
 
+    sources_payload = []
+    srcs = _task_sources(task) if kind == "code" else []
+    if len(srcs) > 1:
+        # Several repositories and folders: each with its own branch and token.
+        default_branch = f"ai/{task['task_key']}-{_slug(task['title'])}"
+        for src in srcs:
+            if src["kind"] == "FOLDER":
+                sources_payload.append({"id": src["id"], "kind": "folder", "dir": src["dir"], "local_path": src["local_path"]})
+                continue
+            r = _source_repo(src, task, ws["id"])
+            tok = _repo_token(r, run.get("created_by"), ws["id"])
+            if not r or not tok:
+                reason = f"No GitHub token for {src.get('github_repo')} (neither on the repo nor a GitHub account)"
+                execute("UPDATE agent_runs SET status = 'FAILED', error_message = %s, finished_at = NOW() WHERE id = %s;",
+                        (reason, run["id"]))
+                _set_task_ai_status(task["id"], task["board_id"], "FAILED")
+                _add_ai_comment(task["id"], f"🤖 {reason}.")
+                _upsert_worker(ws["id"], body, "IDLE")
+                return {"run": None}
+            b = src.get("branch") or default_branch
+            execute("UPDATE task_sources SET branch = %s WHERE id = %s;", (b, src["id"]))
+            sources_payload.append({
+                "id": src["id"], "kind": "github", "dir": src["dir"], "owner": r["owner"], "name": r["name"],
+                "default_branch": src.get("base_branch") or r.get("default_branch") or "main",
+                "target_branch": src.get("target_branch") or "", "branch": b, "token": tok,
+                "test_command": r.get("test_command"),
+            })
+
     return {
         "run": {
+            "sources": sources_payload,
+            "source_dir": source_dir,
             "id": run["id"],
             "kind": kind,
             "attempt": run["attempt"],
@@ -708,11 +792,21 @@ def complete_run(user, run_id, body):
             (str(body["node"])[:100], run["task_id"]),
         )
 
+    done_sources = body.get("sources") if isinstance(body.get("sources"), list) else []
     if merged:
         _finish_merged(user, run, model, body, summary, pr_url, pr_number, deploy_url, deploy_status)
     elif changed:
         local_path = str(body.get("local_path") or "").strip()
-        if local_path:
+        if done_sources:
+            lines = _record_sources(run["task_id"], done_sources)
+            any_pr = any(d.get("pr_url") for d in done_sources)
+            if any_pr:
+                _set_task_ai_status(run["task_id"], run["board_id"], "PR_CREATED",
+                                    ", github_branch = %s, github_pr_url = %s, github_pr_number = %s",
+                                    (branch or None, pr_url, pr_number))
+            else:
+                _set_task_ai_status(run["task_id"], run["board_id"], "COMMITTED")
+        elif local_path:
             _set_task_ai_status(run["task_id"], run["board_id"], "COMMITTED",
                                 ", github_branch = NULL, github_pr_url = NULL, github_pr_number = NULL")
         else:
@@ -723,12 +817,15 @@ def complete_run(user, run_id, body):
             )
         node = str(body.get("node") or body.get("worker") or "worker")[:100]
         msg = f"🤖 Done ({model} on {node}).\n"
-        if pr_url:
-            msg += f"Pull Request: {pr_url}\n"
-        if local_path:
-            msg += f"Changes committed in {local_path} on {node}.\n"
-        elif branch:
-            msg += f"Branch: {branch}\n"
+        if done_sources:
+            msg += "\n".join(lines) + "\n"
+        else:
+            if pr_url:
+                msg += f"Pull Request: {pr_url}\n"
+            if local_path:
+                msg += f"Changes committed in {local_path} on {node}.\n"
+            elif branch:
+                msg += f"Branch: {branch}\n"
         if summary:
             msg += f"\n{summary[-3000:]}"
         _add_ai_comment(run["task_id"], msg)
@@ -754,6 +851,31 @@ def complete_run(user, run_id, body):
     return {"ok": True, "status": final_status}
 
 
+def _record_sources(task_id, done):
+    """Store what a multi-source run did in each source; lines for the comment."""
+    from server.sources import list_sources
+
+    by_id = {str(x["id"]): x for x in list_sources(task_id)}
+    lines = []
+    for d in done:
+        src = by_id.get(str(d.get("id")))
+        if not src:
+            continue
+        label = src.get("github_repo") or src.get("local_path")
+        if not d.get("changed"):
+            lines.append(f"- {label}: no changes")
+        elif d.get("pr_url"):
+            execute("UPDATE task_sources SET branch = COALESCE(%s, branch), pr_url = %s, pr_number = %s WHERE id = %s;",
+                    (d.get("branch") or None, str(d["pr_url"])[:512], d.get("pr_number"), src["id"]))
+            lines.append(f"- {label}: {d['pr_url']}")
+        elif d.get("local_path") or src["kind"] == "FOLDER":
+            execute("UPDATE task_sources SET committed_at = NOW() WHERE id = %s;", (src["id"],))
+            lines.append(f"- {label}: committed in the folder")
+        else:
+            lines.append(f"- {label}: {d.get('error') or 'changed'}")
+    return lines
+
+
 def _complete_preview(ws, run, body):
     """A preview started (deploy_status ok + url), failed, or was stopped."""
     status = str(body.get("deploy_status") or "")
@@ -767,6 +889,8 @@ def _complete_preview(ws, run, body):
         (final, detail, url, status or None, None if final == "SUCCEEDED" else (detail or "Preview failed"), run["id"]),
     )
     _upsert_worker(ws["id"], body, "IDLE")
+    if run.get("source_id"):
+        return _complete_source_preview(run, status, url, detail, node, final)
     if status == "stopped":
         execute("UPDATE tasks SET preview_status = NULL, preview_url = NULL WHERE id = %s;", (run["task_id"],))
         _add_ai_comment(run["task_id"], f"Preview stopped on {node}.")
@@ -780,12 +904,49 @@ def _complete_preview(ws, run, body):
     return {"ok": True, "status": final}
 
 
+def _complete_source_preview(run, status, url, detail, node, final):
+    """One source's preview of a card with several; the card shows the first link."""
+    src = query("SELECT github_repo, local_path FROM task_sources WHERE id = %s;", (run["source_id"],), one=True) or {}
+    label = src.get("github_repo") or src.get("local_path") or "source"
+    if status == "stopped":
+        execute("UPDATE task_sources SET preview_status = NULL, preview_url = NULL WHERE id = %s;", (run["source_id"],))
+        _add_ai_comment(run["task_id"], f"Preview of {label} stopped on {node}.")
+    elif status == "ok":
+        execute("UPDATE task_sources SET preview_status = 'LIVE', preview_url = %s WHERE id = %s;", (url, run["source_id"]))
+        _add_ai_comment(run["task_id"], f"Preview of {label} running on {node}: {url or '(no port in .fleet/deploy.json)'}")
+    else:
+        execute("UPDATE task_sources SET preview_status = 'FAILED' WHERE id = %s;", (run["source_id"],))
+        _add_ai_comment(run["task_id"], f"Preview of {label} failed on {node}.\n\n{detail[-2000:]}")
+    _sync_card_preview(run["task_id"])
+    _broadcast(run["board_id"], "TASK_UPDATED", {"task_id": run["task_id"]})
+    return {"ok": True, "status": final}
+
+
+def _sync_card_preview(task_id):
+    """The card's preview badge sums up its sources: live if any runs."""
+    rows = query("SELECT preview_status, preview_url FROM task_sources WHERE task_id = %s ORDER BY position, id;", (task_id,)) or []
+    states = [r["preview_status"] for r in rows if r["preview_status"]]
+    live = next((r for r in rows if r["preview_status"] == "LIVE"), None)
+    if live:
+        st, url = "LIVE", live["preview_url"]
+    elif any(x in ("QUEUED", "STARTING", "STOPPING") for x in states):
+        st, url = next(x for x in states if x in ("QUEUED", "STARTING", "STOPPING")), None
+    elif states:
+        st, url = "FAILED", None
+    else:
+        st, url = None, None
+    execute("UPDATE tasks SET preview_status = %s, preview_url = %s WHERE id = %s;", (st, url, task_id))
+
+
 def enqueue_preview_run(user, task_id, stop=False):
     """'Deploy preview' / 'Stop' on a card: Fleet runs it on the card's server."""
     ws = _workspace(user)
     task = query("SELECT * FROM tasks WHERE id = %s AND workspace_id = %s;", (task_id, ws["id"]), one=True)
     if not task:
         raise ApiError(404, "Task not found")
+    srcs = _task_sources(task)
+    if len(srcs) > 1:
+        return _enqueue_source_previews(user, ws, task, srcs, stop)
     repo = None
     if task.get("local_path"):
         if not task.get("ai_node"):
@@ -814,6 +975,62 @@ def enqueue_preview_run(user, task_id, stop=False):
         cur.execute("UPDATE tasks SET preview_status = 'QUEUED', updated_at = NOW() WHERE id = %s;", (task_id,))
     _broadcast(task["board_id"], "TASK_UPDATED", {"task_id": task_id})
     return {"ok": True, "run_id": run_id}
+
+
+def _enqueue_source_previews(user, ws, task, srcs, stop):
+    """Deploy (or stop) a preview of every source that can run: each folder,
+    and each repository the AI has built a branch in."""
+    task_id = task["id"]
+    picked, skipped = [], []
+    for src in srcs:
+        label = src.get("github_repo") or src.get("local_path")
+        if stop:
+            if src.get("preview_status") in ("LIVE", "FAILED"):
+                picked.append((src, None))
+            continue
+        if src["kind"] == "FOLDER":
+            if not task.get("ai_node"):
+                raise ApiError(400, "Pick the worker that has the folders")
+            picked.append((src, None))
+            continue
+        if not src.get("branch"):
+            skipped.append(label)
+            continue
+        repo = _source_repo(src, task, ws["id"])
+        if not repo:
+            skipped.append(label)
+            continue
+        picked.append((src, repo))
+    if not picked:
+        raise ApiError(400, "No preview is running" if stop else "Build with AI first: a preview runs the branch the AI made")
+    with transaction() as cur:
+        cur.execute("SELECT id FROM tasks WHERE id = %s FOR UPDATE;", (task_id,))
+        cur.execute(
+            "SELECT source_id FROM agent_runs WHERE task_id = %s AND kind = 'preview' AND status IN %s;",
+            (task_id, ACTIVE_STATUSES),
+        )
+        busy = {r["source_id"] for r in cur.fetchall()}
+        run_ids = []
+        for src, repo in picked:
+            if src["id"] in busy:
+                continue
+            cur.execute(
+                """INSERT INTO agent_runs (task_id, workspace_id, repo_id, status, instruction, created_by,
+                                           provider, model, kind, source_id)
+                   VALUES (%s, %s, %s, 'QUEUED', %s, %s, 'fleet', 'preview', 'preview', %s) RETURNING id;""",
+                (task_id, ws["id"], repo["id"] if repo else None, "stop" if stop else "", user["id"], src["id"]),
+            )
+            run_ids.append(cur.fetchone()["id"])
+            cur.execute("UPDATE task_sources SET preview_status = %s WHERE id = %s;",
+                        ("STOPPING" if stop else "QUEUED", src["id"]))
+        if not run_ids:
+            raise ApiError(409, "Previews are already starting or stopping")
+    _sync_card_preview(task_id)
+    _broadcast(task["board_id"], "TASK_UPDATED", {"task_id": task_id})
+    out = {"ok": True, "run_ids": run_ids}
+    if skipped:
+        out["skipped"] = skipped
+    return out
 
 
 def _finish_merged(user, run, model, body, summary, pr_url, pr_number, deploy_url, deploy_status):
@@ -1067,6 +1284,9 @@ def create_project(user, body):
     repo = str(body.get("repo") or "").strip()
     if repo:
         execute("UPDATE tasks SET github_repo = %s WHERE id = %s;", (repo, task_id))
+        from server.sources import legacy_to_source
+
+        legacy_to_source(task_id)
     if body.get("kind") == "code":  # a single task (e.g. Fleet cron): code run on an existing repo
         if not repo:
             raise ApiError(400, "A code task needs a repo (owner/name)")
@@ -1169,6 +1389,9 @@ def submit_plan(user, run_id, body):
             (repo_full, parent.get("github_base_branch"), parent["id"], json.dumps(meta),
              "BLOCKED" if deps[ref] else "IDLE", tid),
         )
+        from server.sources import legacy_to_source
+
+        legacy_to_source(tid)
     with transaction() as cur:
         for ref, d in deps.items():
             for x in d:
