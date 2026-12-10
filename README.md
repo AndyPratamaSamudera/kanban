@@ -120,7 +120,7 @@ More worker endpoints: `POST /api/agent/runs/<id>/ask` (`question`, `summary`), 
 | `migrations/` | Ordered SQL DDL migration files (`001_initial_schema.sql`, and so on) |
 | `server/beacon.py` | Beacon client for the Frames API (`port 9002`) |
 | `server/events.py` | Live updates: in-process events streamed to browsers |
-| `server/auth_api.py` | Authentication: email OTP sign-up (anti-DDoS), PBKDF2 hashing, bearer tokens, API keys |
+| `server/auth_api.py` | Authentication: email OTP sign-up (anti-DDoS), password reset by email code, PBKDF2 hashing, bearer tokens, API keys |
 | `server/kanban_api.py` | Business logic for tasks, subtasks, attachments, comments, and event broadcast |
 | `server/app.py` | Modular REST API HTTP server |
 | `mcp_server.py` | PostgreSQL-backed MCP (Model Context Protocol) server for AI coding agents |
@@ -177,6 +177,8 @@ python3 run.py
 When signed out, `/` shows a landing page; the **Sign in** / **Sign up** buttons open the login form. The default theme is dark; the sun/moon button in the sidebar switches to light (saved in the browser).
 
 There is no default account: sign up from the landing page (the verification code is sent by email). Anyone can sign up with a valid email. Each account gets its own private board: there are no teams or invites, and separate accounts (even of the same person) are never merged into one board.
+
+**Forgot password?** on the sign-in form emails a 6-digit code (one code per minute, at most five an hour; only the newest code works). Entering it with a new password signs out every other browser of the account and signs in. The answer never says whether an email has an account. API keys stay valid. Passwords need at least 8 characters.
 
 ---
 

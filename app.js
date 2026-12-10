@@ -317,6 +317,36 @@ function renderAuth(mode, ctx = {}) {
     el.querySelector('#otp-verify').onclick = () => doVerify(ctx.email);
     el.querySelector('#otp-resend').onclick = () => doResend(ctx.email);
     el.querySelector('#otp-input').focus();
+  } else if (mode === 'forgot') {
+    el.innerHTML = `
+      <div class="auth-card">
+        <h2>Reset your password</h2>
+        <p class="auth-sub">Enter the email of your account. We'll send a code to set a new password.</p>
+        <input id="forgot-email" class="auth-input" type="email" placeholder="Email" autocomplete="email" value="${esc(ctx.email || '')}" />
+        <button id="forgot-submit" class="primary auth-btn">Send code</button>
+        <p class="auth-err" id="auth-err"></p>
+        <a href="#" class="auth-link" data-mode="login">← Back to sign in</a>
+      </div>`;
+    el.querySelector('#forgot-submit').onclick = doForgot;
+    el.querySelector('#forgot-email').addEventListener('keydown', e => { if (e.key === 'Enter') doForgot(); });
+    el.querySelector('#forgot-email').focus();
+  } else if (mode === 'reset') {
+    el.innerHTML = `
+      <div class="auth-card">
+        <h2>Set a new password</h2>
+        <p class="auth-sub">If <b>${esc(ctx.email)}</b> has an account, a 6-digit code is on its way.<br>It expires in ${ctx.minutes || 15} minutes.</p>
+        <input id="reset-otp" class="auth-input" inputmode="numeric" maxlength="6" placeholder="Code" autocomplete="one-time-code" />
+        <input id="reset-pass" class="auth-input" type="password" placeholder="New password (at least 8 characters)" autocomplete="new-password" />
+        <input id="reset-pass2" class="auth-input" type="password" placeholder="Repeat the new password" autocomplete="new-password" />
+        <button id="reset-submit" class="primary auth-btn">Save password and sign in</button>
+        <button id="reset-resend" class="ghost auth-btn">Resend code</button>
+        <p class="auth-err" id="auth-err"></p>
+        <a href="#" class="auth-link" data-mode="login">← Back to sign in</a>
+      </div>`;
+    el.querySelector('#reset-submit').onclick = () => doReset(ctx.email);
+    el.querySelector('#reset-resend').onclick = () => doForgot(ctx.email);
+    el.querySelectorAll('.auth-input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') doReset(ctx.email); }));
+    el.querySelector('#reset-otp').focus();
   } else if (mode === 'register') {
     el.innerHTML = `
       <div class="auth-card">
@@ -350,7 +380,8 @@ function renderAuth(mode, ctx = {}) {
   }
   el.querySelectorAll('.auth-link').forEach(a => a.onclick = e => {
     e.preventDefault();
-    renderAuth(a.dataset.mode);
+    const typed = document.getElementById('login-ident')?.value.trim() || '';
+    renderAuth(a.dataset.mode, typed.includes('@') ? { email: typed } : {});
   });
   if (document.getElementById('landing')) {
     el.insertAdjacentHTML('afterbegin', `
@@ -425,6 +456,40 @@ async function doResend(email) {
     authError('New code sent. Check your inbox and spam folder.');
   } catch (e) { authError(e.message); }
   authBusy(document.getElementById('otp-resend'), false);
+}
+
+async function doForgot(resendTo) {
+  const resend = typeof resendTo === 'string';
+  const email = resend ? resendTo : document.getElementById('forgot-email').value.trim();
+  if (!email) return authError('Enter your email');
+  const btn = document.getElementById(resend ? 'reset-resend' : 'forgot-submit');
+  authBusy(btn, true, 'Sending…');
+  try {
+    const data = await api('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) });
+    if (resend) authError('New code sent. Check your inbox and spam folder.');
+    else return renderAuth('reset', { email, minutes: data.expires_in_minutes });
+  } catch (e) { authError(e.message); }
+  authBusy(btn, false);
+}
+
+async function doReset(email) {
+  const otp = document.getElementById('reset-otp').value.trim();
+  const password = document.getElementById('reset-pass').value;
+  if (!/^\d{6}$/.test(otp)) return authError('The code is 6 digits');
+  if (password.length < 8) return authError('Password must be at least 8 characters');
+  if (password !== document.getElementById('reset-pass2').value) return authError('The two passwords differ');
+  authBusy(document.getElementById('reset-submit'), true, 'Saving…');
+  try {
+    const data = await api('/api/auth/reset', { method: 'POST', body: JSON.stringify({ email, otp, password }) });
+    setAuth(data.token, data.user);
+    hideAuth();
+    const remote = await fetchState();
+    state = remote || seed();
+    render();
+    resumeFleetAuthorize();
+    return;
+  } catch (e) { authError(e.message); }
+  authBusy(document.getElementById('reset-submit'), false);
 }
 
 /* ---------- state mutation helpers ---------- */

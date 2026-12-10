@@ -20,7 +20,9 @@ from server.auth_api import (
     handle_api_key,
     handle_login,
     handle_logout,
+    handle_forgot,
     handle_register,
+    handle_reset,
     handle_resend_otp,
     handle_verify,
 )
@@ -259,6 +261,12 @@ class KanbanHandler(BaseHTTPRequestHandler):
             if method == "POST" and action == "verify":
                 body = parse_json_body(self)
                 return self.send_json(201, handle_verify(body))
+            if method == "POST" and action == "forgot":
+                body = parse_json_body(self)
+                return self.send_json(200, handle_forgot(body, self.client_address[0]))
+            if method == "POST" and action == "reset":
+                body = parse_json_body(self)
+                return self.send_json(200, handle_reset(body))
             if method == "POST" and action == "login":
                 body = parse_json_body(self)
                 return self.send_json(200, handle_login(body))

@@ -50,7 +50,7 @@ JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret-change-me")
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 NAME_RE = re.compile(r"^.{2,60}$")
-PASSWORD_MIN = 6
+PASSWORD_MIN = 8
 PBKDF2_ITERATIONS = 120_000
 MAX_REGISTRATIONS_PER_IP = 10
 
@@ -407,6 +407,107 @@ def handle_verify(body):
             )
 
     return {"token": token, "user": user_row}
+
+
+RESET_COOLDOWN_SECONDS = 60
+RESET_MAX_PER_HOUR = 5
+RESET_SENT_MESSAGE = "If an account uses this email, a reset code is on its way."
+
+
+def handle_forgot(body, client_ip):
+    """Email a reset code. The answer is the same whether or not the email has an account."""
+    email = str(body.get("email", "")).strip().lower()
+    if not EMAIL_RE.match(email):
+        raise ApiError(400, "Invalid email format")
+
+    execute("DELETE FROM user_password_reset_requests WHERE created_at < NOW() - INTERVAL '1 day';")
+    reply = {"message": RESET_SENT_MESSAGE, "expires_in_minutes": OTP_EXPIRY_MINUTES}
+
+    user = query("SELECT id, name FROM users WHERE LOWER(email) = %s;", (email,), one=True)
+    if not user:
+        return reply
+
+    recent = query(
+        """SELECT COUNT(*) AS n,
+                  COALESCE(MAX(created_at) > NOW() - make_interval(secs => %s), FALSE) AS too_soon
+           FROM user_password_reset_requests
+           WHERE user_id = %s AND created_at > NOW() - INTERVAL '1 hour';""",
+        (RESET_COOLDOWN_SECONDS, user["id"]),
+        one=True,
+    )
+    if recent and recent["too_soon"]:
+        raise ApiError(429, "A code was just sent. Wait a minute before asking for another.")
+    if recent and recent["n"] >= RESET_MAX_PER_HOUR:
+        raise ApiError(429, "Too many reset codes. Try again in an hour.")
+
+    otp = gen_otp()
+    expires = datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRY_MINUTES)
+    with transaction() as cur:
+        # Only the newest code works.
+        cur.execute(
+            "UPDATE user_password_reset_requests SET is_used = TRUE, updated_at = NOW() WHERE user_id = %s AND is_used = FALSE;",
+            (user["id"],),
+        )
+        cur.execute(
+            """INSERT INTO user_password_reset_requests
+               (user_id, email, otp_code_hash, otp_expires_at, ip_address)
+               VALUES (%s, %s, %s, %s, %s);""",
+            (user["id"], email, sha256_hex(otp + JWT_SECRET), expires, client_ip),
+        )
+
+    sent = send_email(
+        email,
+        "Kanban password reset code",
+        otp_email_html(user["name"], otp, "password reset", OTP_EXPIRY_MINUTES),
+    )
+    print(f"[otp] password reset for user {user['id']} (sent={sent})")
+    if not sent:
+        raise ApiError(502, "Could not send the email. Try again later.")
+    return reply
+
+
+def handle_reset(body):
+    """Check the reset code, set the new password, sign out every other browser and sign in here."""
+    email = str(body.get("email", "")).strip().lower()
+    code = str(body.get("otp", "")).strip()
+    password = str(body.get("password", ""))
+    if len(password) < PASSWORD_MIN:
+        raise ApiError(400, f"Password must be at least {PASSWORD_MIN} characters")
+
+    req = query(
+        """SELECT * FROM user_password_reset_requests
+           WHERE email = %s AND is_used = FALSE AND user_id IS NOT NULL
+           ORDER BY created_at DESC LIMIT 1;""",
+        (email,),
+        one=True,
+    )
+    if not req:
+        raise ApiError(400, "No reset code was requested for this email, or it was already used.")
+    if req["otp_expires_at"] < datetime.now(timezone.utc):
+        raise ApiError(400, "Code expired. Request a new one.")
+    if req["otp_attempts"] >= 5:
+        raise ApiError(429, "Too many wrong codes. Request a new one.")
+    if not hmac.compare_digest(req["otp_code_hash"], sha256_hex(code + JWT_SECRET)):
+        execute(
+            "UPDATE user_password_reset_requests SET otp_attempts = otp_attempts + 1, updated_at = NOW() WHERE id = %s;",
+            (req["id"],),
+        )
+        raise ApiError(400, "Wrong code")
+
+    with transaction() as cur:
+        cur.execute(
+            "UPDATE user_password_reset_requests SET is_used = TRUE, updated_at = NOW() WHERE user_id = %s AND is_used = FALSE;",
+            (req["user_id"],),
+        )
+        cur.execute(
+            """UPDATE users SET password_hash = %s, access_token = NULL, access_token_expires_at = NULL
+               WHERE id = %s;""",
+            (hash_password(password), req["user_id"]),
+        )
+        # Whoever knew the old password is signed out everywhere.
+        cur.execute("DELETE FROM user_sessions WHERE user_id = %s;", (req["user_id"],))
+
+    return handle_login({"login": email, "password": password})
 
 
 def handle_login(body):
