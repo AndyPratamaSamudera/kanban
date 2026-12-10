@@ -327,7 +327,7 @@ class KanbanHandler(BaseHTTPRequestHandler):
         if section == "auth":
             action = parts[1] if len(parts) > 1 else ""
             if method == "POST" and action == "logout":
-                return self.send_json(200, handle_logout(user))
+                return self.send_json(200, handle_logout(user, self.headers.get("Authorization", "")))
             if method == "GET" and action == "me":
                 return self.send_json(200, {"user": user})
             if method == "POST" and action == "api-key":

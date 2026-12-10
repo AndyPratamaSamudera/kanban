@@ -92,6 +92,21 @@ def gen_token() -> str:
     return secrets.token_hex(32)
 
 
+def _token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_session(user_id, days=30):
+    """A sign-in of its own: other browsers and devices stay signed in."""
+    token = gen_token()
+    execute("DELETE FROM user_sessions WHERE user_id = %s AND expires_at < NOW();", (user_id,))
+    execute(
+        "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES (%s, %s, %s);",
+        (user_id, _token_hash(token), datetime.now(timezone.utc) + timedelta(days=days)),
+    )
+    return token
+
+
 def gen_otp() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
@@ -172,13 +187,22 @@ def get_authenticated_user(auth_header):
         row["scope"] = "worker"
         return row
     user = query(
-        """SELECT id, name, email, image, api_key, last_login_at, created_at
-           FROM users
-           WHERE access_token = %s
-             AND (access_token_expires_at IS NULL OR access_token_expires_at > NOW());""",
-        (token,),
+        """SELECT u.id, u.name, u.email, u.image, u.api_key, u.last_login_at, u.created_at
+           FROM user_sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = %s AND s.expires_at > NOW();""",
+        (_token_hash(token),),
         one=True,
     )
+    if not user:
+        # Sign-ins from before sessions existed
+        user = query(
+            """SELECT id, name, email, image, api_key, last_login_at, created_at
+               FROM users
+               WHERE access_token = %s
+                 AND (access_token_expires_at IS NULL OR access_token_expires_at > NOW());""",
+            (token,),
+            one=True,
+        )
     if not user:
         # Long-lived API key (used by MCP server & AI workers on other machines)
         user = query(
@@ -397,14 +421,8 @@ def handle_login(body):
     if not user or not verify_password(password, user["password_hash"]):
         raise ApiError(401, "Wrong email/name or password")
 
-    token = gen_token()
-    exp = datetime.now(timezone.utc) + timedelta(days=30)
-    execute(
-        """UPDATE users
-           SET access_token = %s, access_token_expires_at = %s, last_login_at = NOW()
-           WHERE id = %s;""",
-        (token, exp, user["id"]),
-    )
+    token = new_session(user["id"])
+    execute("UPDATE users SET last_login_at = NOW() WHERE id = %s;", (user["id"],))
 
     safe_user = {
         "id": user["id"],
@@ -416,13 +434,15 @@ def handle_login(body):
     return {"token": token, "user": safe_user}
 
 
-def handle_logout(user):
-    execute(
-        """UPDATE users
-           SET access_token = NULL, access_token_expires_at = NULL
-           WHERE id = %s;""",
-        (user["id"],),
-    )
+def handle_logout(user, auth_header=""):
+    """Signs out this browser only; other sign-ins of the account stay."""
+    token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+    if token:
+        execute("DELETE FROM user_sessions WHERE token_hash = %s;", (_token_hash(token),))
+        execute(
+            "UPDATE users SET access_token = NULL, access_token_expires_at = NULL WHERE id = %s AND access_token = %s;",
+            (user["id"], token),
+        )
     return {"message": "Logged out"}
 
 

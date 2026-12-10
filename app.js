@@ -80,7 +80,10 @@ async function connectLive(boardId) {
     const res = await fetch(`/api/events?board=${encodeURIComponent(boardId)}`, {
       headers: { Authorization: 'Bearer ' + getToken() }, signal: ctrl.signal, cache: 'no-store',
     });
-    if (res.status === 401) { clearAuth(); showLanding(); return; }
+    if (res.status === 401) {
+      const err = await res.json().catch(() => ({}));
+      if (/^Token (missing|invalid)/.test(err.error || '')) { clearAuth(); showLanding(); return; }
+    }
     if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
     opened = true;
     if (live.fails) refreshState(); // catch up on what happened while disconnected
