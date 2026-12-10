@@ -611,6 +611,35 @@ const ICONS = {
   move: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   gh: '<path d="M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
 };
+// A help text behind a small info icon: shows on hover, keyboard focus or tap.
+function tip(text) {
+  return `<button type="button" class="tip" data-tip="${esc(text)}" aria-label="${esc(text)}">${ico('info', 13)}</button>`;
+}
+
+// One floating bubble for every tip(), positioned on screen so a scrolling
+// modal never clips it.
+(() => {
+  let pop = null, owner = null;
+  const hide = () => { if (pop) pop.hidden = true; owner = null; };
+  const show = el => {
+    if (!pop) { pop = document.createElement('div'); pop.className = 'tip-pop'; pop.setAttribute('role', 'tooltip'); document.body.appendChild(pop); }
+    owner = el;
+    pop.textContent = el.dataset.tip;
+    pop.hidden = false;
+    const r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    const below = r.bottom + 6 + h < window.innerHeight - 8;
+    pop.style.left = left + 'px';
+    pop.style.top = (below ? r.bottom + 6 : r.top - 6 - h) + 'px';
+  };
+  document.addEventListener('mouseover', e => { const t = e.target.closest?.('.tip'); if (t) show(t); else if (owner && !owner.matches(':focus')) hide(); });
+  document.addEventListener('focusin', e => { const t = e.target.closest?.('.tip'); if (t) show(t); });
+  document.addEventListener('focusout', e => { if (e.target === owner) hide(); });
+  document.addEventListener('click', e => { const t = e.target.closest?.('.tip'); if (t) { e.preventDefault(); if (owner === t && !pop.hidden) hide(); else show(t); } });
+  document.addEventListener('scroll', hide, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && owner) hide(); });
+})();
+
 function ico(name, size = 14) {
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
@@ -1230,13 +1259,13 @@ async function openCardModal(cardId) {
             <div class="ai-actions">
               <button class="ghost small accent-btn" id="run-ai-btn">${ico('bolt')} Build with AI</button>
               <button class="ghost small" id="plan-ai-btn">Plan with AI</button>
+              ${tip('Build: the AI changes the code (a PR on GitHub, or a commit in the folder). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with @ai.')}
             </div>
-            <div class="field-hint">Build: the AI changes the code (a PR on GitHub, or a commit in the folder). Plan: the AI splits this card into ordered cards. Add instructions in a comment starting with <code>@ai</code>.</div>
           </div>
 
           <div class="preview-box">
             <div class="preview-head">
-              <label class="jira-section-title flush">Preview</label>
+              <label class="jira-section-title flush">Preview ${tip("Runs this card's work on its server so you can try it first. With Tailscale on that server the link is its Tailscale address (open it from your devices on the same tailnet); otherwise it opens through Fleet.")}</label>
               ${card.preview_status ? `<span class="ai-status-badge preview-${esc(card.preview_status)}">${esc(PREVIEW_LABEL[card.preview_status] || card.preview_status)}</span>` : ''}
             </div>
             ${card.preview_url && card.preview_status === 'LIVE' ? `<div class="side-row start">${ico('link')} <a class="text-link" href="${esc(card.preview_url)}" target="_blank" rel="noopener">${esc(card.preview_url)}</a></div>` : ''}
@@ -1244,7 +1273,6 @@ async function openCardModal(cardId) {
               <button class="ghost small" id="preview-btn" ${['QUEUED', 'STARTING', 'STOPPING'].includes(card.preview_status) ? 'disabled' : ''}>${card.preview_status === 'LIVE' ? 'Redeploy preview' : 'Deploy preview'}</button>
               ${['LIVE', 'FAILED'].includes(card.preview_status) ? '<button class="ghost small danger-text" id="preview-stop-btn">Stop</button>' : ''}
             </div>
-            <div class="field-hint">Runs this card's work on its server so you can try it first. With Tailscale on that server the link is its Tailscale address (open it from your devices on the same tailnet); otherwise it opens through Fleet.</div>
           </div>
 
           ${(!card.local_path && (card.github_branch || card.github_pr_url)) || card.deploy_url ? `
@@ -2129,14 +2157,13 @@ async function openAiSettings() {
 
   const p = openOverlay(`
     <div class="jira-modal-header">
-      <span class="modal-title">GitHub &amp; AI</span>
+      <span class="modal-title">Settings</span>
       <button class="icon-btn" data-x="close" title="Close">✕</button>
     </div>
     <div class="ai-settings">
       <section>
-        <h4 class="settings-h">GitHub accounts${gh.connected ? ` <span class="settings-h-sub">${gh.accounts.length} connected</span>` : ''}</h4>
+        <h4 class="settings-h">GitHub accounts ${tip('Repositories from every account can be picked on a card. The AI uses the account that owns the repository.')}${gh.connected ? ` <span class="settings-h-sub">${gh.accounts.length} connected</span>` : ''}</h4>
         ${gh.connected ? `
-          <p class="settings-p">Repositories from every account can be picked on a card. The AI uses the account that owns the repository.</p>
           <div class="ai-list">${gh.accounts.map(a => `
             <div class="gh-account">
               ${a.avatar_url ? `<img class="gh-avatar" src="${esc(a.avatar_url)}" alt="">` : ''}
@@ -2144,8 +2171,8 @@ async function openAiSettings() {
               <button class="ghost small" data-gh-disconnect="${a.id}" data-login="${esc(a.login)}">Disconnect</button>
             </div>`).join('')}
           </div>
-          ${gh.configured ? `<button class="ghost small" id="gh-connect">${ico('plus')} Add GitHub account</button>
-          <p class="field-hint">GitHub shows an account picker. If the other account isn't listed, sign in to it on github.com first (profile menu, Add account).</p>` : ''}`
+          ${gh.configured ? `<div class="inline-form"><button class="ghost small" id="gh-connect">${ico('plus')} Add GitHub account</button>
+          ${tip("GitHub shows an account picker. If the other account isn't listed, sign in to it on github.com first (profile menu, Add account).")}</div>` : ''}`
         : gh.configured
           ? `<p class="settings-p">Connect an account so your repositories and branches can be picked on cards. You can add more accounts later.</p>
              <button class="gh-login" id="gh-connect">Login with GitHub</button>`
@@ -2154,18 +2181,15 @@ async function openAiSettings() {
 
       ${fleet.configured ? `
       <section>
-        <h4 class="settings-h">Fleet${fleet.connected ? ' <span class="settings-h-sub">connected</span>' : ''}</h4>
-        <p class="settings-p">Fleet runs the AI on your own servers with your own AI keys. Your account has its own space there; nobody else's servers or keys are used.</p>
+        <h4 class="settings-h">Fleet ${tip("Fleet runs the AI on your own servers with your own AI keys. Your account has its own space there; nobody else's servers or keys are used.")}${fleet.connected ? ` <span class="settings-h-sub">connected${fleet.last_used_at ? ' · last active ' + esc(fmtTime(fleet.last_used_at)) : ''}</span>` : ''}</h4>
         <div class="inline-form">
           <button class="ghost small" id="fleet-open" data-url="${esc(fleet.url)}/login">${fleet.connected ? 'Open Fleet' : 'Connect to Fleet'}</button>
           ${fleet.connected ? '<button class="ghost small" id="fleet-disconnect">Disconnect</button>' : ''}
         </div>
-        ${fleet.connected && fleet.last_used_at ? `<p class="field-hint">Last active ${esc(fmtTime(fleet.last_used_at))}</p>` : ''}
       </section>` : ''}
 
       <section>
-        <h4 class="settings-h">Columns that start the AI${b ? ` <span class="settings-h-sub">${esc(b.name)}</span>` : ''}</h4>
-        <p class="settings-p">Cards moved into a checked column are picked up by the AI. Once the PR is open, the card moves to the target column.</p>
+        <h4 class="settings-h">Columns that start the AI ${tip('Cards moved into a checked column are picked up by the AI. When it is done, the card moves to the column you pick.')}${b ? ` <span class="settings-h-sub">${esc(b.name)}</span>` : ''}</h4>
         <div class="ai-list">
           ${(b ? b.columns : []).map(c => `
             <div class="ai-list-row">
@@ -2189,8 +2213,7 @@ async function openAiSettings() {
       </section>
 
       <section>
-        <h4 class="settings-h">Worker tokens</h4>
-        <p class="settings-p">For workers and Fleet. A token can only claim and report AI runs; it cannot change boards.</p>
+        <h4 class="settings-h">Worker tokens ${tip('For workers and Fleet. A token can only claim and report AI runs; it cannot change boards.')}</h4>
         <div class="ai-list" id="wt-list"></div>
         <div class="inline-form">
           <input class="auth-input grow" id="wt-name" placeholder="Name, e.g. fleet-control">
@@ -2198,7 +2221,20 @@ async function openAiSettings() {
         </div>
         <div id="wt-new" hidden></div>
       </section>
+
+      <section>
+        <h4 class="settings-h">API key ${tip('For the MCP server and scripts that use your boards. Keep it secret; revoke it if it leaks.')}</h4>
+        <div class="api-key-display">
+          <code id="api-key-value">—</code>
+          <button class="icon-btn" data-action="copy-api-key" title="Copy" aria-label="Copy API key">${ico('copy')}</button>
+        </div>
+        <div class="inline-form">
+          <button class="ghost small" data-action="generate-api-key">Generate</button>
+          <button class="ghost small danger-text" data-action="revoke-api-key">Revoke</button>
+        </div>
+      </section>
     </div>`, 'jira-modal settings-modal');
+  renderApiKey();
   loadWorkerTokens(p);
 
   p.querySelector('[data-x="close"]').onclick = closeOverlay;

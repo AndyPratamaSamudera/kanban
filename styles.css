@@ -254,8 +254,11 @@ a { color: var(--accent); }
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 4px;
 }
+.settings-modal .api-key-display { margin-bottom: 8px; }
+.settings-h .tip, .jira-section-title .tip { margin-left: -2px; }
+.ai-actions .tip { align-self: center; }
 
 .api-key-section { display: flex; flex-direction: column; gap: 4px; }
 .api-key-section .sidebar-label { padding: 0 2px; }
@@ -831,6 +834,13 @@ select.auth-input {
 
 .field-label { font-size: 12px; color: var(--muted); }
 .field-hint { font-size: 12px; color: var(--dim); line-height: 1.45; }
+
+/* Help behind an info icon (tip() in app.js) */
+.tip { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); cursor: help; vertical-align: middle; transition: color .12s, background-color .12s; }
+.tip:hover, .tip:focus-visible { color: var(--text); background: var(--sunken); }
+.tip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tip-pop { position: fixed; z-index: 1000; max-width: 280px; padding: 8px 10px; border-radius: 6px; background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); box-shadow: var(--shadow-2); font-size: 12.5px; line-height: 1.45; font-weight: 400; text-transform: none; letter-spacing: 0; pointer-events: none; }
+.tip-pop[hidden] { display: none; }
 .side-box { display: flex; flex-direction: column; gap: 6px; }
 .side-box .auth-input { margin-bottom: 4px; }
 .side-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
