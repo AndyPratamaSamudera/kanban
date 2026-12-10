@@ -976,9 +976,12 @@ async function openCardModal(cardId) {
                 </div>
               </div>
               <div class="source-pane" data-src-pane="folder" ${card.local_path ? '' : 'hidden'}>
-                <label class="field-label" for="cm-local-path">Folder path</label>
-                <input class="auth-input" id="cm-local-path" value="${esc(card.local_path || '')}" placeholder="/home/user/my-app" spellcheck="false">
-                <div class="field-hint">On the worker picked above. Created if missing; the AI commits its changes there. No GitHub needed.</div>
+                <label class="field-label" for="cm-local-path">Folder</label>
+                <div class="path-input">
+                  <span class="path-prefix" id="cm-path-prefix"></span>
+                  <input id="cm-local-path" value="${esc(card.local_path || '')}" placeholder="profile" spellcheck="false" autocomplete="off">
+                </div>
+                <div class="field-hint" id="cm-path-hint"></div>
               </div>
             </div>
             <div class="ai-actions">
@@ -1221,7 +1224,7 @@ async function openCardModal(cardId) {
     const f = aiFieldsOf(p, card);
     if (needCode && f.local_path === '' && !f.github_repo) throw new Error('Pick a repository or a folder on a worker first');
     if (f.local_path && !f.ai_node) throw new Error('Pick the worker that has this folder');
-    if (f.local_path !== undefined && f.local_path !== '' && !f.local_path.startsWith('/') && !f.local_path.startsWith('~')) throw new Error('Use an absolute folder path, like /home/user/my-app');
+    if (f.local_path && f.local_path.split('/').includes('..')) throw new Error('Use a folder name like profile or profile/web, without ..');
     await api(`/api/tasks/${cardId}`, { method: 'PATCH', body: JSON.stringify(f) });
   };
   p.querySelector('#run-ai-btn').onclick = async () => {
@@ -1693,9 +1696,26 @@ async function setupAiPanel(p, card) {
       </button>` +
       inv.nodes.map(n => workerRowHtml(n, n.name === node)).join('') +
       (node && !inv.nodes.some(n => n.name === node) ? workerRowHtml({ name: node, online: false }, true) : '');
-    picker.querySelectorAll('.worker-opt').forEach(b => { b.onclick = () => { node = b.dataset.node; drawWorkers(); }; });
+    picker.querySelectorAll('.worker-opt').forEach(b => { b.onclick = () => { node = b.dataset.node; drawWorkers(); drawPath(); }; });
   };
+  // Folder: a name lands in the picked worker's folders root; / or ~ is used as given.
+  const pathIn = p.querySelector('#cm-local-path');
+  const drawPath = () => {
+    const n = inv.nodes.find(x => x.name === node);
+    const root = ((n && n.folders_root) || '/srv/fleet').replace(/\/+$/, '');
+    const v = pathIn.value.trim();
+    const asGiven = v.startsWith('/') || v.startsWith('~');
+    const prefix = p.querySelector('#cm-path-prefix');
+    prefix.textContent = root + '/';
+    prefix.hidden = asGiven;
+    const hint = p.querySelector('#cm-path-hint');
+    if (!node) hint.textContent = 'Pick the worker that keeps this folder.';
+    else if (asGiven) hint.textContent = `Used as given on ${node}; the fleet user must be able to write there.`;
+    else hint.textContent = `A name like profile or profile/web goes in ${root} on ${node}. Created if missing; the AI commits its changes there.`;
+  };
+  pathIn.oninput = drawPath;
   drawWorkers();
+  drawPath();
   picker.getNode = () => node;
   modelSel.innerHTML = modelOptionsHtml(inv.models, card.ai_model || '');
 

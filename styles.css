@@ -769,6 +769,12 @@ select.auth-input {
 .optional { color: var(--dim); font-weight: 400; }
 .source-pane { display: flex; flex-direction: column; gap: 10px; }
 .source-pane[hidden] { display: none; }
+.path-input { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); transition: border-color .12s, box-shadow .12s; }
+.path-input:hover { border-color: var(--line-strong); }
+.path-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.path-prefix { display: flex; align-items: center; padding: 0 2px 0 10px; color: var(--muted); font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+.path-prefix[hidden] { display: none; }
+.path-input input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 8px 10px 8px 1px; font-family: var(--mono); font-size: 13px; outline: none; }
 .source-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 
 /* Segmented control (GitHub | Folder on worker) */
