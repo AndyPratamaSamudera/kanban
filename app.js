@@ -17,6 +17,9 @@ let cardTab = 'details';
 let cardTabFor = null;
 
 const SERVER_MODE = location.protocol.startsWith('http');
+// Native HTML5 drag only where the main pointer is a mouse; touch screens use the
+// long-press drag below (native drag cannot scroll the board while dragging).
+const MOUSE_DRAG = !matchMedia('(pointer: coarse)').matches;
 
 /* ---------- persistence ---------- */
 async function fetchState() {
@@ -971,7 +974,7 @@ function cardHTML(c) {
   const aiStatus = (c.ai_status && c.ai_status !== 'IDLE') ? c.ai_status : null;
 
   return `
-  <article class="card" data-card="${esc(c.id)}" draggable="true">
+  <article class="card" data-card="${esc(c.id)}" ${MOUSE_DRAG ? 'draggable="true"' : ''}>
     <div class="card-top-bar">
       ${c.task_key ? `<span class="task-key">${esc(c.task_key)}</span>` : ''}
       <span class="priority-badge priority-${esc(priority)}">${esc(priority)}</span>
@@ -1785,6 +1788,140 @@ document.addEventListener('drop', e => {
   }
   drag = null;
 });
+
+/* ============================================================
+   Touch drag: hold a card, then move it. Near the screen edges the
+   board scrolls sideways (and a long column scrolls up or down).
+   ============================================================ */
+const touchDrag = { timer: null, active: false, cardId: null, el: null, ghost: null, x: 0, y: 0, dx: 0, dy: 0, startX: 0, startY: 0, raf: 0 };
+const HOLD_MS = 350, EDGE = 56;
+
+function touchDragCleanup() {
+  clearTimeout(touchDrag.timer); touchDrag.timer = null;
+  cancelAnimationFrame(touchDrag.raf);
+  touchDrag.ghost?.remove();
+  document.querySelectorAll('.dragging,.drop-before,.drop-after,.drag-over').forEach(el => el.classList.remove('dragging', 'drop-before', 'drop-after', 'drag-over'));
+  document.getElementById('columns')?.classList.remove('touch-dragging');
+  Object.assign(touchDrag, { active: false, cardId: null, el: null, ghost: null });
+}
+
+// The column under the finger's x position: empty columns are short, so
+// anywhere above or below one counts as over it.
+function columnAtX(x) {
+  return [...document.querySelectorAll('#columns .column')].find(el => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right; }) || null;
+}
+
+// What is under the finger: the column, and the card to drop before or after.
+function touchDropTarget() {
+  const colEl = columnAtX(touchDrag.x);
+  if (!colEl) return null;
+  const under = document.elementFromPoint(touchDrag.x, touchDrag.y);
+  const cardEl = colEl.contains(under) ? under.closest('.card') : null;
+  if (cardEl && String(cardEl.dataset.card) === String(touchDrag.cardId)) return { colEl, self: true };
+  if (cardEl) {
+    const r = cardEl.getBoundingClientRect();
+    return { colEl, cardEl, before: touchDrag.y < r.top + r.height / 2 };
+  }
+  return { colEl };
+}
+
+function touchDragHighlight() {
+  document.querySelectorAll('.drop-before,.drop-after,.drag-over').forEach(el => el.classList.remove('drop-before', 'drop-after', 'drag-over'));
+  const t = touchDropTarget();
+  if (!t || t.self) return;
+  if (t.cardEl) t.cardEl.classList.add(t.before ? 'drop-before' : 'drop-after');
+  else t.colEl.classList.add('drag-over');
+}
+
+// Runs every frame while dragging: scroll when the finger is near an edge.
+function touchDragTick() {
+  if (!touchDrag.active) return;
+  const cols = document.getElementById('columns');
+  const box = cols.getBoundingClientRect();
+  const speed = d => Math.ceil((EDGE - Math.max(0, d)) / EDGE * 9); // faster the closer to the edge
+  let moved = false;
+  if (touchDrag.x < box.left + EDGE && cols.scrollLeft > 0) { cols.scrollLeft -= speed(touchDrag.x - box.left); moved = true; }
+  else if (touchDrag.x > box.right - EDGE && cols.scrollLeft < cols.scrollWidth - cols.clientWidth) { cols.scrollLeft += speed(box.right - touchDrag.x); moved = true; }
+  const list = columnAtX(touchDrag.x)?.querySelector('.card-list');
+  if (list && touchDrag.y >= list.getBoundingClientRect().top - EDGE && touchDrag.y <= list.getBoundingClientRect().bottom + EDGE) {
+    const r = list.getBoundingClientRect();
+    if (touchDrag.y < r.top + EDGE && list.scrollTop > 0) { list.scrollTop -= speed(touchDrag.y - r.top); moved = true; }
+    else if (touchDrag.y > r.bottom - EDGE && list.scrollTop < list.scrollHeight - list.clientHeight) { list.scrollTop += speed(r.bottom - touchDrag.y); moved = true; }
+  }
+  if (moved) touchDragHighlight();
+  touchDrag.raf = requestAnimationFrame(touchDragTick);
+}
+
+function touchDragStart() {
+  const el = touchDrag.el;
+  if (!el || !el.isConnected) return touchDragCleanup();
+  const r = el.getBoundingClientRect();
+  touchDrag.dx = touchDrag.x - r.left; touchDrag.dy = touchDrag.y - r.top;
+  const ghost = el.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.style.width = r.width + 'px';
+  document.body.appendChild(ghost);
+  touchDrag.ghost = ghost;
+  touchDrag.active = true;
+  el.classList.add('dragging');
+  document.getElementById('columns').classList.add('touch-dragging');
+  navigator.vibrate?.(12);
+  touchDragMoveGhost();
+  touchDrag.raf = requestAnimationFrame(touchDragTick);
+}
+
+function touchDragMoveGhost() {
+  touchDrag.ghost.style.transform = `translate(${touchDrag.x - touchDrag.dx}px, ${touchDrag.y - touchDrag.dy}px)`;
+}
+
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) { touchDragCleanup(); return; }
+  const cardEl = e.target.closest('.card');
+  if (!cardEl || !cardEl.closest('#columns')) return;
+  const t = e.touches[0];
+  Object.assign(touchDrag, { el: cardEl, cardId: cardEl.dataset.card, x: t.clientX, y: t.clientY, startX: t.clientX, startY: t.clientY });
+  clearTimeout(touchDrag.timer);
+  touchDrag.timer = setTimeout(touchDragStart, HOLD_MS);
+}, { passive: true });
+
+document.addEventListener('touchmove', e => {
+  if (!touchDrag.el) return;
+  const t = e.touches[0];
+  touchDrag.x = t.clientX; touchDrag.y = t.clientY;
+  if (!touchDrag.active) {
+    // Moved before the hold finished: it is a scroll, not a drag.
+    if (Math.hypot(t.clientX - touchDrag.startX, t.clientY - touchDrag.startY) > 8) touchDragCleanup();
+    return;
+  }
+  e.preventDefault(); // keep the page still while a card is held
+  touchDragMoveGhost();
+  touchDragHighlight();
+}, { passive: false });
+
+document.addEventListener('touchend', e => {
+  if (!touchDrag.el) return;
+  if (!touchDrag.active) { touchDragCleanup(); return; } // a plain tap opens the card as before
+  e.preventDefault(); // no click (and no card modal) after a drag
+  const t = touchDropTarget();
+  const cardId = touchDrag.cardId;
+  touchDragCleanup();
+  if (!t || t.self) return;
+  const toCol = board().columns.find(c => String(c.id) === String(t.colEl.dataset.col));
+  if (!toCol) return;
+  const others = toCol.cards.filter(c => String(c.id) !== String(cardId));
+  let index = others.length;
+  if (t.cardEl) {
+    const i = others.findIndex(c => String(c.id) === String(t.cardEl.dataset.card));
+    if (i >= 0) index = t.before ? i : i + 1;
+  }
+  const fromCol = board().columns.find(c => c.cards.some(x => String(x.id) === String(cardId)));
+  if (fromCol === toCol && toCol.cards.findIndex(c => String(c.id) === String(cardId)) === index) return; // same place
+  moveCard(cardId, toCol.id, index);
+}, { passive: false });
+
+document.addEventListener('touchcancel', touchDragCleanup);
+// Long press would otherwise open the browser's own menu on a card.
+document.addEventListener('contextmenu', e => { if (touchDrag.el) e.preventDefault(); });
 
 /* ============================================================
    Dom refs

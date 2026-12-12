@@ -424,6 +424,15 @@ a { color: var(--accent); }
 .card:hover { border-color: var(--line); box-shadow: var(--shadow-1); }
 .card.dragging { opacity: .45; }
 
+/* touch drag: the held card follows the finger */
+.drag-ghost {
+  position: fixed; top: 0; left: 0; z-index: 50;
+  margin: 0; pointer-events: none;
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-2);
+  opacity: .95;
+}
+.columns.touch-dragging { scroll-snap-type: none; }
 .card.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
 .card.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
 .column.drop-side-left { box-shadow: -2px 0 0 0 var(--accent); }
@@ -1326,35 +1335,41 @@ input[type="checkbox"] { accent-color: var(--accent); }
   #board-head { display: none; } /* the active board tab already names it */
 
   .columns {
-    gap: 10px;
-    padding: 10px 12px 12px;
+    gap: 8px;
+    padding: 10px 10px 12px;
     scroll-snap-type: x mandatory;
-    scroll-padding: 0 12px;
+    scroll-padding: 0 10px;
     scrollbar-width: none;
   }
   .columns::-webkit-scrollbar { display: none; }
   .column {
-    width: min(82vw, 320px);
-    min-width: min(82vw, 320px);
+    width: clamp(168px, 47vw, 240px); /* about two columns on a phone */
+    min-width: clamp(168px, 47vw, 240px);
     max-height: 100%;
     padding: 6px;
     gap: 4px;
     scroll-snap-align: start;
   }
-  .ghost.add-column { min-width: 160px; scroll-snap-align: start; }
+  .ghost.add-column { min-width: 140px; scroll-snap-align: start; }
   .column-head { padding: 2px 2px 2px 6px; }
-  .column-head .icon-btn { padding: 8px 10px; }
+  .column-head .icon-btn { padding: 8px; }
   .card-list { gap: 5px; }
   .ghost.add-card { padding: 8px; }
 
-  /* denser cards */
-  .card { padding: 8px 10px; }
-  .card-top-bar { margin-bottom: 3px; }
-  .card-title { font-size: 13px; line-height: 1.35; }
-  .card-desc { font-size: 12px; margin-top: 2px; -webkit-line-clamp: 1; }
-  .card-labels { margin-top: 6px; }
-  .card-thumb-preview { margin-top: 6px; max-height: 72px; }
-  .card-bottom-bar { margin-top: 6px; }
+  /* small, dense cards; no text selection or callout on long press */
+  .card { padding: 7px 9px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .card-top-bar { flex-wrap: wrap; gap: 2px 4px; margin-bottom: 2px; }
+  .task-key { font-size: 10px; white-space: nowrap; }
+  .priority-badge, .ai-status-badge { font-size: 10px; line-height: 16px; padding: 0 5px; }
+  .card-title { font-size: 12px; line-height: 1.35; }
+  .card-desc { font-size: 11.5px; margin-top: 2px; -webkit-line-clamp: 1; }
+  .card-labels { margin-top: 5px; gap: 3px; }
+  .label-pill { font-size: 10px; line-height: 16px; padding: 0 5px; }
+  .card-thumb-preview { margin-top: 5px; max-height: 56px; }
+  .card-bottom-bar { margin-top: 5px; font-size: 10.5px; }
+  .metric-trunc { max-width: 90px; }
+  .column-head h3 { font-size: 12.5px; }
+  .ghost.add-card { font-size: 12.5px; }
 
   /* the card modal fills the screen */
   #overlay { padding: 10px; }
