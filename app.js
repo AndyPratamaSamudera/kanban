@@ -1047,6 +1047,7 @@ async function copyApiKey() {
 }
 
 function showToast(msg) {
+  document.querySelectorAll('.toast').forEach(old => old.remove()); // one at a time, never stacked
   const t = document.createElement('div');
   t.className = 'toast';
   t.textContent = msg;
@@ -1143,6 +1144,9 @@ async function openCardModal(cardId) {
   const linkAttachments = allAttachments.filter(a => a.storage_type === 'EXTERNAL_URL');
   const comments = card.comments || [];
   const priority = card.priority || 'MEDIUM';
+  // Moving from the modal: drag-and-drop does not work on touch screens.
+  const cardBoard = board();
+  const curCol = cardBoard ? cardBoard.columns.find(c => c.cards.some(x => String(x.id) === String(cardId))) : null;
   if (String(cardTabFor) !== String(cardId)) {
     cardTabFor = cardId;
     cardTab = card.ai_status === 'WAITING_USER' ? 'comments' : 'details'; // the AI asked: open the chat
@@ -1166,7 +1170,13 @@ async function openCardModal(cardId) {
           <input class="auth-input title-input" id="cm-title" value="${esc(card.title)}" placeholder="Task title">
         </div>
 
-        <div class="field-row">
+        <div class="field-row three">
+          ${curCol ? `<div>
+            <label class="jira-section-title">Column</label>
+            <select class="auth-input" id="cm-column">
+              ${cardBoard.columns.map(c => `<option value="${esc(c.id)}" ${c === curCol ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+            </select>
+          </div>` : ''}
           <div>
             <label class="jira-section-title">Priority</label>
             <select class="auth-input" id="cm-priority">
@@ -1360,6 +1370,14 @@ async function openCardModal(cardId) {
   const due = p.querySelector('#cm-due');
 
   p.querySelector('[data-x="close"]').onclick = closeOverlay;
+
+  const colSel = p.querySelector('#cm-column');
+  if (colSel) colSel.onchange = () => {
+    const to = cardBoard.columns.find(c => String(c.id) === colSel.value);
+    if (!to) return;
+    moveCard(cardId, to.id, to.cards.length);
+    showToast('Moved to ' + to.name);
+  };
 
   // --- Media & Attachment Handlers ---
   const mediaDropzone = p.querySelector('#media-dropzone');
@@ -1777,8 +1795,22 @@ const overlay = document.getElementById('overlay');
 /* ============================================================
    Global events
    ============================================================ */
+// Mobile: the sidebar is a top bar; search, settings and profile sit in a menu panel.
+function setMobileMenu(open) {
+  const sb = document.getElementById('sidebar');
+  if (!sb) return;
+  sb.classList.toggle('menu-open', open);
+  document.getElementById('mobile-menu-btn')?.setAttribute('aria-expanded', String(open));
+}
+
 document.addEventListener('click', e => {
   const actionEl = e.target.closest('[data-action]');
+
+  if (actionEl?.dataset.action === 'toggle-mobile-menu') {
+    setMobileMenu(!document.getElementById('sidebar').classList.contains('menu-open'));
+    return;
+  }
+  if (!e.target.closest('.sidebar-search, .theme-toggle')) setMobileMenu(false);
 
   // card click → modal
   const cardEl = e.target.closest('.card');
@@ -1839,7 +1871,7 @@ $('#search').addEventListener('input', e => { search = e.target.value; renderCol
 
 document.addEventListener('keydown', e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
-  if (e.key === 'Escape') { closeOverlay(); closeMenu(); return; }
+  if (e.key === 'Escape') { closeOverlay(); closeMenu(); setMobileMenu(false); return; }
   if (typing) return;
   if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
   if (e.key.toLowerCase() === 'n' && board()) {

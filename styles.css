@@ -1254,18 +1254,131 @@ input[type="checkbox"] { accent-color: var(--accent); }
 /* ==========================================================================
    Responsive
    ========================================================================== */
-@media (max-width: 720px) {
-  .sidebar { width: 60px; }
-  .sidebar-header { padding: 14px 8px; }
-  .sidebar .brand { font-size: 0; justify-content: center; }
-  .sidebar-label, .api-key-section, .profile-info, .new-board, .nav-item span { display: none; }
-  .nav-item { justify-content: center; }
-  .sidebar-search { padding: 8px; }
+/* Desktop: the menu wrapper is invisible, the menu button hidden. */
+.sidebar-rest { display: contents; }
+.mobile-menu-btn { display: none; }
+
+/* Mobile: the sidebar becomes a top bar (logo, board tabs, menu button);
+   search, settings and profile open in a panel under the menu button.
+   Columns snap one at a time and cards are denser. Phones held sideways
+   (short screens) get the same layout. */
+@media (max-width: 720px), (max-height: 500px) {
+  body { flex-direction: column; height: 100dvh; overflow: hidden; }
+
+  .sidebar {
+    position: relative;
+    z-index: 5; /* above the board, under #overlay (10) and .menu (20) */
+    width: 100%;
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 0 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+  .sidebar-header { padding: 0; }
+  .sidebar .brand { font-size: 0; gap: 0; }
+
+  .sidebar-boards {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 8px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .sidebar-boards::-webkit-scrollbar { display: none; }
+  .sidebar-label { display: none; }
+  #board-list { flex-direction: row; gap: 4px; margin: 0; }
+  .board-item { padding: 5px 10px; white-space: nowrap; }
+  .board-item .board-dot { display: none; }
+  .board-item .board-name { max-width: 160px; }
+  .new-board { width: auto; flex-shrink: 0; font-size: 0; padding: 5px 10px; }
+  .new-board::before { content: "+"; font-size: 16px; line-height: 1; }
+
+  .mobile-menu-btn { order: 2; display: inline-flex; flex-shrink: 0; padding: 8px; color: var(--muted); }
+  .sidebar.menu-open .mobile-menu-btn { color: var(--text); background: var(--hover); }
+
+  .sidebar-rest {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 8px;
+    width: min(300px, calc(100vw - 16px));
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-2);
+  }
+  .sidebar.menu-open .sidebar-rest { display: flex; }
+  .sidebar-search { padding: 10px 10px 6px; }
   .search kbd { display: none; }
-  .board-item { justify-content: center; padding: 10px; }
-  .board-item .board-name { display: none; }
-  .profile { justify-content: center; }
-  #board-head, .columns { padding-left: 14px; padding-right: 14px; }
+  .sidebar-footer { border-top: 0; padding: 4px 10px 10px; }
+  .nav-item { padding: 9px 8px; }
+
+  /* board */
+  #main { height: auto; flex: 1; min-height: 0; }
+  #board-head { display: none; } /* the active board tab already names it */
+
+  .columns {
+    gap: 10px;
+    padding: 10px 12px 12px;
+    scroll-snap-type: x mandatory;
+    scroll-padding: 0 12px;
+    scrollbar-width: none;
+  }
+  .columns::-webkit-scrollbar { display: none; }
+  .column {
+    width: min(82vw, 320px);
+    min-width: min(82vw, 320px);
+    max-height: 100%;
+    padding: 6px;
+    gap: 4px;
+    scroll-snap-align: start;
+  }
+  .ghost.add-column { min-width: 160px; scroll-snap-align: start; }
+  .column-head { padding: 2px 2px 2px 6px; }
+  .column-head .icon-btn { padding: 8px 10px; }
+  .card-list { gap: 5px; }
+  .ghost.add-card { padding: 8px; }
+
+  /* denser cards */
+  .card { padding: 8px 10px; }
+  .card-top-bar { margin-bottom: 3px; }
+  .card-title { font-size: 13px; line-height: 1.35; }
+  .card-desc { font-size: 12px; margin-top: 2px; -webkit-line-clamp: 1; }
+  .card-labels { margin-top: 6px; }
+  .card-thumb-preview { margin-top: 6px; max-height: 72px; }
+  .card-bottom-bar { margin-top: 6px; }
+
+  /* the card modal fills the screen */
+  #overlay { padding: 10px; }
+  #overlay:has(.jira-modal) { padding: 0; }
+  .jira-modal {
+    width: 100vw !important;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .jira-modal-header { padding: 8px 8px 8px 16px; }
+  .jira-modal-header .icon-btn { padding: 8px 10px; }
+  .jira-modal-main { padding: 14px 16px 20px; gap: 16px; }
+  .jira-modal-footer { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+  .overlay-panel { padding: 18px; }
+  .toast { bottom: calc(76px + env(safe-area-inset-bottom)); max-width: calc(100vw - 32px); }
+
+  /* worker rows: keep the name on one line, drop the OS/CPU detail */
+  .worker-meta { display: none; }
+  .worker-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 16px inputs keep iOS from zooming in on focus */
+  .auth-input, .search input, .inline-input, .path-input input { font-size: 16px; }
 }
 @media (max-width: 600px) { .ai-list-row { flex-direction: column; align-items: flex-start; } }
 
