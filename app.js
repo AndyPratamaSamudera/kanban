@@ -1542,7 +1542,11 @@ async function openCardModal(cardId) {
     cardTab = tab;
     p.querySelectorAll('.card-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     p.querySelectorAll('.card-pane').forEach(el => { el.hidden = el.dataset.pane !== tab; });
-    if (tab === 'comments') { toBottom(); p.querySelector('#new-comment-input').focus(); }
+    if (tab === 'comments') {
+      toBottom();
+      // On a phone, focusing would pop up the keyboard: let people read first, tap to write.
+      if (MOUSE_DRAG) p.querySelector('#new-comment-input').focus();
+    }
   };
   p.querySelectorAll('.card-tab').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
   if (cardTab === 'comments') requestAnimationFrame(toBottom);
@@ -1922,6 +1926,118 @@ document.addEventListener('touchend', e => {
 document.addEventListener('touchcancel', touchDragCleanup);
 // Long press would otherwise open the browser's own menu on a card.
 document.addEventListener('contextmenu', e => { if (touchDrag.el) e.preventDefault(); });
+
+/* ============================================================
+   Dropdowns on touch screens. A phone shows a <select> as a full-screen
+   picker; here it opens as a list under the field instead. The real
+   <select> stays in the page (hidden) and keeps the value, so code that
+   reads .value or listens for "change" works as before.
+   ============================================================ */
+const SELECT_PROTO = HTMLSelectElement.prototype;
+const nativeSelectProp = name => Object.getOwnPropertyDescriptor(SELECT_PROTO, name);
+let ddOpen = null; // { menu, sel, btn }
+
+function ddClose(focusBtn) {
+  if (!ddOpen) return;
+  const { menu, btn } = ddOpen;
+  menu.remove();
+  btn.setAttribute('aria-expanded', 'false');
+  ddOpen = null;
+  if (focusBtn) btn.focus({ preventScroll: true });
+}
+
+function ddPick(sel, value) {
+  nativeSelectProp('value').set.call(sel, value);
+  sel.dispatchEvent(new Event('input', { bubbles: true }));
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  ddClose(true);
+}
+
+function ddOpenFor(sel, btn) {
+  if (ddOpen?.sel === sel) { ddClose(); return; }
+  ddClose();
+  const menu = document.createElement('div');
+  menu.className = 'dd-menu';
+  menu.setAttribute('role', 'listbox');
+  const many = sel.options.length > 10;
+  menu.innerHTML = (many ? '<input class="dd-filter" type="search" placeholder="Filter…" autocomplete="off">' : '') + '<div class="dd-list"></div>';
+  const list = menu.querySelector('.dd-list');
+  const draw = (q = '') => {
+    q = q.trim().toLowerCase();
+    const row = o => (q && !o.text.toLowerCase().includes(q)) ? '' :
+      `<button type="button" class="dd-opt${o.selected ? ' on' : ''}" role="option" aria-selected="${o.selected}" data-v="${esc(o.value)}" ${o.disabled ? 'disabled' : ''}>${esc(o.text)}</button>`;
+    const html = [...sel.children].map(c => {
+      if (c.tagName === 'OPTGROUP') { const inner = [...c.children].map(row).join(''); return inner ? `<div class="dd-group">${esc(c.label)}</div>${inner}` : ''; }
+      return c.tagName === 'OPTION' ? row(c) : '';
+    }).join('');
+    list.innerHTML = html || '<div class="dd-none">No matches</div>';
+  };
+  draw();
+  menu.addEventListener('click', e => {
+    const opt = e.target.closest('.dd-opt');
+    if (opt && !opt.disabled) ddPick(sel, opt.dataset.v);
+  });
+  menu.querySelector('.dd-filter')?.addEventListener('input', e => draw(e.target.value));
+  document.body.appendChild(menu);
+
+  // Under the field, or above it when there is no room below.
+  const r = btn.getBoundingClientRect();
+  const vh = window.visualViewport?.height || innerHeight;
+  const below = vh - r.bottom - 8, above = r.top - 8;
+  const up = below < Math.min(menu.scrollHeight, 240) && above > below;
+  menu.style.left = Math.max(8, Math.min(r.left, innerWidth - Math.max(r.width, 180) - 8)) + 'px';
+  menu.style.minWidth = r.width + 'px';
+  menu.style.maxHeight = Math.min(320, up ? above : below) + 'px';
+  if (up) menu.style.bottom = (innerHeight - r.top + 4) + 'px';
+  else menu.style.top = (r.bottom + 4) + 'px';
+  list.querySelector('.dd-opt.on')?.scrollIntoView({ block: 'nearest' });
+  btn.setAttribute('aria-expanded', 'true');
+  ddOpen = { menu, sel, btn };
+}
+
+function enhanceSelect(sel) {
+  if (sel.dataset.dd || sel.multiple || sel.size > 1) return;
+  sel.dataset.dd = '1';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = sel.className + ' dd-btn';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  const label = document.createElement('span');
+  label.className = 'dd-label';
+  btn.appendChild(label);
+  const sync = () => {
+    const o = sel.options[nativeSelectProp('selectedIndex').get.call(sel)];
+    label.textContent = o ? o.text : '';
+    btn.disabled = sel.disabled;
+    btn.hidden = sel.hidden;
+  };
+  // Code that sets .value or .selectedIndex directly fires no event: update the label then too.
+  for (const name of ['value', 'selectedIndex']) {
+    const d = nativeSelectProp(name);
+    Object.defineProperty(sel, name, { configurable: true, get() { return d.get.call(this); }, set(v) { d.set.call(this, v); sync(); } });
+  }
+  new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, characterData: true });
+  sel.addEventListener('change', sync);
+  sel.focus = () => btn.focus(); // code that focuses the select focuses the button
+  btn.onclick = e => { e.stopPropagation(); ddOpenFor(sel, btn); };
+  sel.classList.add('dd-native');
+  sel.after(btn);
+  sync();
+}
+
+if (!MOUSE_DRAG) {
+  const scan = root => root.querySelectorAll?.('select').forEach(enhanceSelect);
+  new MutationObserver(muts => muts.forEach(m => m.addedNodes.forEach(n => {
+    if (n.nodeType !== 1) return;
+    if (n.tagName === 'SELECT') enhanceSelect(n); else scan(n);
+  }))).observe(document.body, { childList: true, subtree: true });
+  scan(document);
+  document.addEventListener('pointerdown', e => { if (ddOpen && !ddOpen.menu.contains(e.target) && !ddOpen.btn.contains(e.target)) ddClose(); }, true);
+  document.addEventListener('scroll', e => { if (ddOpen && !ddOpen.menu.contains(e.target)) ddClose(); }, true);
+  window.addEventListener('resize', () => { if (ddOpen && !ddOpen.menu.contains(document.activeElement)) ddClose(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && ddOpen) { e.stopImmediatePropagation(); ddClose(true); } }, true);
+}
 
 /* ============================================================
    Dom refs
