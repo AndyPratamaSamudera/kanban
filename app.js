@@ -1300,7 +1300,7 @@ async function openCardModal(cardId) {
             <textarea id="new-comment-input" rows="2" placeholder="${card.ai_status === 'WAITING_USER' ? 'Answer the AI… (it continues on its own)' : 'Write a comment… start with @ai to instruct the AI'}"></textarea>
             <div class="composer-preview chat-text md" id="cm-preview" hidden></div>
             <div class="composer-foot">
-              <span class="composer-status" id="cm-status">Markdown · Ctrl+Enter sends</span>
+              <span class="composer-status" id="cm-status">${MOUSE_DRAG ? 'Markdown · Ctrl+Enter sends' : 'Markdown'}</span>
               <button type="button" class="send-btn" id="new-comment-btn" title="Send" aria-label="Send" disabled>${ico('send', 16)}</button>
             </div>
             <input type="file" id="cm-image-input" accept="image/*" multiple hidden>
